@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
+import random
 import socket
 import time
 
@@ -62,6 +64,33 @@ def send(target: str, port: int, byte_count: int) -> None:
         client.shutdown(socket.SHUT_WR)
 
 
+MAX_BEACONS = 60
+
+
+def beacon(target: str, port: int, count: int, interval: float, jitter: float) -> None:
+    """Open a bounded number of short TCP connections at a regular interval.
+
+    Each connection uses a new ephemeral source port and carries a few harmless
+    bytes. Only private lab addresses are accepted, and at most MAX_BEACONS
+    connections are made.
+    """
+    if not ipaddress.ip_address(target).is_private:
+        raise ValueError("beacon target must be a private lab address")
+    if not 1 <= count <= MAX_BEACONS:
+        raise ValueError(f"count must be between 1 and {MAX_BEACONS}")
+    if interval < 1 or not 0 <= jitter <= 0.5:
+        raise ValueError("interval must be >= 1 s and jitter between 0 and 0.5")
+    rng = random.Random(0)
+    for index in range(count):
+        try:
+            with socket.create_connection((target, port), timeout=2.0) as client:
+                client.sendall(b"LAB-BEACON")
+        except OSError:
+            pass
+        if index < count - 1:
+            time.sleep(interval * (1 + rng.uniform(-jitter, jitter)))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="mode", required=True)
@@ -82,8 +111,17 @@ def main() -> None:
     send_parser.add_argument("--port", type=int, default=9001)
     send_parser.add_argument("--bytes", type=int, default=131072)
 
+    beacon_parser = subparsers.add_parser("beacon")
+    beacon_parser.add_argument("--target", required=True)
+    beacon_parser.add_argument("--port", type=int, default=9001)
+    beacon_parser.add_argument("--count", type=int, default=8)
+    beacon_parser.add_argument("--interval", type=float, default=10.0)
+    beacon_parser.add_argument("--jitter", type=float, default=0.1)
+
     args = parser.parse_args()
-    if args.mode == "scan":
+    if args.mode == "beacon":
+        beacon(args.target, args.port, args.count, args.interval, args.jitter)
+    elif args.mode == "scan":
         scan(
             [item.strip() for item in args.targets.split(",") if item.strip()],
             [int(item) for item in args.ports.split(",")],

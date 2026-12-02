@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -71,4 +72,60 @@ def run_scenario(net: Any, name: str) -> str:
         _append_label(start - 1, time.time() + 7, addresses["h4"], addresses["h5"], 1, "simulated_data_transfer")
         return "Fixed-size dummy transfer to the lab sink completed and labeled."
 
-    return "Unknown scenario. Use: normal, recon, lateral, exfil."
+    if normalized == "apt_slow":
+        return _run_apt_slow(net, addresses, script)
+
+    return "Unknown scenario. Use: normal, recon, lateral, exfil, apt_slow."
+
+
+def _stage_gap() -> float:
+    """Seconds between slow-scan targets; override with GNN_SDN_APT_GAP (min 1, max 120)."""
+    try:
+        return min(120.0, max(1.0, float(os.environ.get("GNN_SDN_APT_GAP", "30"))))
+    except ValueError:
+        return 30.0
+
+
+def _run_apt_slow(net: Any, addresses: dict[str, str], script: str) -> str:
+    """Multi-stage "low and slow" scenario kept inside the lab (ATT&CK-aligned labels).
+
+    1. discovery  : h1 probes one new host every ``gap`` seconds (never a burst)
+    2. C2 beacon  : h1 -> h5:9001, eight regular connections with small jitter
+    3. lateral    : h1 -> h2:445 then h2 -> h3:445 (administrative-port chain)
+    4. exfil      : h3 sends a fixed 262144-byte dummy transfer to the h5 sink
+    Every stage is bounded and carries only dummy data.
+    """
+    gap = _stage_gap()
+    h1, h2, h3, h5 = (net.get(name) for name in ("h1", "h2", "h3", "h5"))
+
+    t0 = time.time()
+    for name in ("h2", "h3", "h4", "h5"):
+        h1.cmd(f"python3 {script} scan --targets {addresses[name]} --ports 8080 --timeout 0.3")
+        time.sleep(gap)
+    _append_label(t0 - 1, time.time(), addresses["h1"], "", 1, "apt_stage1_slow_discovery")
+
+    t1 = time.time()
+    beacon_count, beacon_interval = 8, max(5.0, gap / 3)
+    h5.cmd(
+        f"python3 {script} listen --port 9001 "
+        f"--seconds {int(beacon_count * beacon_interval * 1.3 + 90)} "
+        "--output /tmp/gnn-sdn-received-bytes.txt >/tmp/gnn-sdn-listener.log 2>&1 &"
+    )
+    time.sleep(0.5)
+    h1.cmd(
+        f"python3 {script} beacon --target {addresses['h5']} --port 9001 "
+        f"--count {beacon_count} --interval {beacon_interval}"
+    )
+    _append_label(t1 - 1, time.time(), addresses["h1"], addresses["h5"], 1, "apt_stage2_c2_beacon")
+
+    t2 = time.time()
+    h1.cmd(f"python3 {script} scan --targets {addresses['h2']} --ports 445 --timeout 0.3")
+    time.sleep(min(gap, 10.0))
+    h2.cmd(f"python3 {script} scan --targets {addresses['h3']} --ports 445 --timeout 0.3")
+    _append_label(t2 - 1, time.time(), addresses["h1"], addresses["h2"], 1, "apt_stage3_lateral_movement")
+    _append_label(t2 - 1, time.time(), addresses["h2"], addresses["h3"], 1, "apt_stage3_lateral_movement")
+
+    t3 = time.time()
+    h3.cmd(f"python3 {script} send --target {addresses['h5']} --port 9001 --bytes 262144")
+    _append_label(t3 - 1, time.time() + 5, addresses["h3"], addresses["h5"], 1, "apt_stage4_exfiltration")
+    return "Slow multi-stage APT-like scenario completed and labeled (4 stages)."
