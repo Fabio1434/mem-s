@@ -36,3 +36,52 @@ def test_mitigation_latency_summary(tmp_path):
 def test_compare_without_reports_fails_clearly(tmp_path):
     with pytest.raises(FileNotFoundError):
         compare_model_reports(tmp_path)
+
+
+def test_detection_delay_reports_misses_and_false_alerts():
+    from gnn_sdn_apt.evaluation import detection_delays
+
+    annotations = [
+        {"timestamp_start": 100.0, "timestamp_end": 200.0, "src_ip": "10.0.0.3", "label": 1, "scenario": "a"},
+        {"timestamp_start": 300.0, "timestamp_end": 400.0, "src_ip": "10.0.0.4", "label": 1, "scenario": "b"},
+        {"timestamp_start": 0.0, "timestamp_end": 500.0, "src_ip": "10.0.0.1", "label": 0, "scenario": "n"},
+    ]
+    scores = [
+        {"source_ip": "10.0.0.3", "timestamp": 90.0, "score": 0.99},   # before the attack: false alert
+        {"source_ip": "10.0.0.3", "timestamp": 130.0, "score": 0.95},  # first valid alert, delay 30
+        {"source_ip": "10.0.0.3", "timestamp": 140.0, "score": 0.40},  # below threshold
+        {"source_ip": "10.0.0.1", "timestamp": 150.0, "score": 0.97},  # benign host: false alert
+    ]
+    result = detection_delays(scores, annotations, threshold=0.9)
+    assert result["attacks"] == 2 and result["detected"] == 1
+    assert result["detection_rate"] == 0.5
+    assert result["per_attack"][0]["delay_seconds"] == 30.0
+    assert result["per_attack"][1]["delay_seconds"] is None  # a miss stays in the denominator
+    assert result["false_alerts"] == 2
+
+
+def test_bootstrap_ci_is_reproducible_and_wider_with_blocks():
+    from gnn_sdn_apt.evaluation import bootstrap_metric_ci
+
+    y_true = [0, 0, 1, 1] * 10
+    y_pred = [0, 0, 1, 0] * 10
+    first = bootstrap_metric_ci(y_true, y_pred, "recall", n_boot=300, seed=3)
+    assert first == bootstrap_metric_ci(y_true, y_pred, "recall", n_boot=300, seed=3)
+    assert first["ci_low"] <= first["estimate"] <= first["ci_high"]
+    blocked = bootstrap_metric_ci(y_true, y_pred, "recall", n_boot=300, block_size=8, seed=3)
+    assert blocked["block_size"] == 8
+    with pytest.raises(ValueError):
+        bootstrap_metric_ci(y_true, y_pred, "auc")
+    with pytest.raises(ValueError):
+        bootstrap_metric_ci([], [], "f1")
+
+
+def test_comparison_markdown_table(tmp_path):
+    from gnn_sdn_apt.evaluation import compare_model_reports
+
+    (tmp_path / "baseline_metrics.json").write_text(
+        json.dumps({"model": "rf", "f1": 0.5, "threshold": 0.9, "test_observations": 4}))
+    out = tmp_path / "cmp.md"
+    compare_model_reports(tmp_path, markdown_path=out)
+    text = out.read_text()
+    assert text.startswith("| model |") and "0.500" in text and "n/a" in text

@@ -50,6 +50,13 @@ def main() -> None:
     compare = commands.add_parser("compare", help="combine saved model metrics into one CSV")
     compare.add_argument("--reports-dir", default=None)
     compare.add_argument("--output", default=None)
+    compare.add_argument("--markdown", default=None, help="also write a Markdown table")
+
+    delay = commands.add_parser("detection-delay", help="time from annotated attack start to first alert")
+    delay.add_argument("--scores", default=None, help="JSONL of alerts/scores (default: configured alerts)")
+    delay.add_argument("--labels", default=None, help="scenario annotation CSV")
+    delay.add_argument("--threshold", type=float, default=None, help="alert threshold; omit if the file only holds alerts")
+    delay.add_argument("--grace", type=float, default=30.0, help="seconds after an attack ends still attributed to it")
 
     mitigation = commands.add_parser("summarize-mitigation", help="summarize Ryu decision-action timings")
     mitigation.add_argument("--events", default=None)
@@ -89,7 +96,13 @@ def main() -> None:
 
         reports_dir = args.reports_dir or paths["reports"]
         output_path = args.output or str(Path(reports_dir) / "model_comparison.csv")
-        _print_json(compare_model_reports(reports_dir, output_path))
+        _print_json(compare_model_reports(reports_dir, output_path, args.markdown))
+    elif args.command == "detection-delay":
+        from .evaluation import detection_delays, read_annotations, read_jsonl_records
+
+        scores = read_jsonl_records(args.scores or paths["alerts"])
+        annotations = read_annotations(args.labels or paths["scenario_labels"])
+        _print_json(detection_delays(scores, annotations, threshold=args.threshold, grace_seconds=args.grace))
     elif args.command == "summarize-mitigation":
         from .evaluation import summarize_mitigation_events
 
