@@ -39,12 +39,19 @@ Ces hypothèses ne sont pas considérées comme vraies avant l'expérimentation.
 - latence d'inférence ;
 - délai entre le début du comportement annoté et la première alerte.
 
+### Outils de mesure fournis
+
+- `gnn-sdn-apt detection-delay` : délai attaque → première alerte, par attaque annotée, avec taux de détection (les attaques manquées restent comptées) et fausses alertes hors annotation.
+- `bootstrap_metric_ci` : intervalle de confiance bootstrap pour précision, rappel, F1 ou FPR. Les fenêtres consécutives étant corrélées, utiliser `block_size > 1` ; avec peu de fenêtres de test l'intervalle sera large, et c'est l'information à rapporter.
+- `gnn-sdn-apt compare --markdown` : tableau comparatif prêt pour le mémoire.
+
 ## Métriques SIEM et corrélation
 
 - nombre d'événements reçus, normalisés et rejetés ;
 - taux d'événements avec horodatage et provenance valides ;
 - délai d'ingestion ;
 - nombre d'alertes corrélées en incidents ;
+- pour chaque règle APT (docs/13) : détections par étape de scénario, faux positifs sur trafic bénin et effet des seuils ;
 - délai de création et de mise à jour d'un incident.
 
 ## Métriques de mitigation

@@ -10,9 +10,10 @@ import json
 import sqlite3
 import uuid
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any
 
 from .attack_mapping import attack_for_rule
 

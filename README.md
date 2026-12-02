@@ -8,11 +8,36 @@ Prototype de recherche M2 : collecte de statistiques OpenFlow, transformation en
 
 ## Architecture
 
-Mininet / hôtes privés → Open vSwitch / OpenFlow 1.3 → Ryu → flow_stats.csv → ingestion SIEM SQLite / corrélation → ingénierie des caractéristiques → graphes temporels NetworkX → Random Forest / GCN / GAT → score de menace → alertes / incidents → règle SDN temporaire optionnelle.
+```mermaid
+flowchart LR
+    A[Mininet<br/>hôtes 10.0.0.0/24] --> B[Open vSwitch<br/>OpenFlow 1.3]
+    B --> C[Ryu<br/>flow_stats.csv]
+    C --> D[Ingestion SIEM<br/>SQLite incrémental]
+    D --> E[Corrélation<br/>fan-out + règles APT<br/>mapping ATT&CK]
+    C --> F[Features<br/>graphes temporels]
+    F --> G[RF / GCN / GAT<br/>score de menace]
+    E --> H[(Incidents<br/>open → closed)]
+    G --> H
+    G --> I[Décision<br/>alerte par défaut]
+    I -. optionnel, double activation .-> J[Blocage OpenFlow temporaire]
+    H --> K[Tableau de bord local<br/>+ latences de mitigation]
+```
+
+Deux détecteurs complémentaires alimentent le même registre d'incidents : des **règles explicables** (comportement dans le temps, tags MITRE ATT&CK) et des **modèles appris** (baseline Random Forest, GCN, GAT sur graphes temporels).
 
 ## État du dépôt
 
-Le squelette de conception et le pipeline principal sont implémentés. Les tests unitaires et le workflow CI sont présents. La validation d'intégration réelle Mininet/Ryu reste à faire dans une VM Linux compatible ; aucune mesure expérimentale n'est revendiquée avant cette validation.
+| Élément | État |
+|---|---|
+| Pipeline flux → features → graphes → modèles, alertes, décisions | implémenté et testé (données synthétiques) |
+| SIEM léger : ingestion incrémentale, incidents, cycle de vie, tableau de bord | implémenté et testé |
+| Règles APT multi-étapes + mapping ATT&CK, scénario `apt_slow` | implémenté ; testé sur capture synthétique et faux réseau |
+| Outils d'évaluation : délai de détection, IC bootstrap par blocs, export Markdown | implémenté et testé |
+| Intégration réelle Mininet / OVS / Ryu | **à valider** dans une VM Linux |
+| Métriques RF/GCN/GAT sur captures annotées réelles | **à produire** |
+| Mesure de la mitigation (latence, faux blocages) | **à mesurer** |
+
+Aucune performance n'est revendiquée avant la validation expérimentale : les données synthétiques vérifient le fonctionnement du logiciel, pas la détection d'APT réelles.
 
 ## Installation Python
 
@@ -43,8 +68,9 @@ Dans la CLI Mininet :
     scenario recon
     scenario lateral
     scenario exfil
+    scenario apt_slow
 
-Ces scénarios restent confinés aux hôtes privés 10.0.0.0/24. Les tentatives TCP sont bornées et n'exécutent pas d'exploits. Le transfert de données utilise des octets factices vers un récepteur dans la topologie.
+`apt_slow` enchaîne quatre étapes lentes et annotées (découverte, balisage, mouvement latéral, exfiltration factice) en environ cinq minutes. Ces scénarios restent confinés aux hôtes privés 10.0.0.0/24. Les tentatives TCP sont bornées et n'exécutent pas d'exploits. Le transfert de données utilise des octets factices vers un récepteur dans la topologie.
 
 ## Smoke test hors Mininet
 
@@ -58,6 +84,14 @@ Cette commande génère une capture fictive et ses annotations, prépare les fea
     python scripts/run_demo.py --output-dir data/demo --with-gnn --epochs 3
 
 **Important :** les métriques de ce smoke test servent uniquement à vérifier le fonctionnement du logiciel. Elles ne représentent pas la performance du détecteur sur de vraies attaques ou des APT. Pour l'évaluation du mémoire, utiliser des données collectées et annotées dans le labo ou un dataset public adapté.
+
+## Règles APT multi-étapes (sans Mininet)
+
+Rejouer une campagne synthétique « low and slow » à travers la corrélation SIEM :
+
+    python scripts/run_apt_demo.py --output-dir data/apt_demo --clean
+
+Le script affiche les incidents persistés : scan lent qui échappe à la règle fan-out (T1046), beaconing (T1071), chaîne de mouvement latéral (T1021), exfiltration par fenêtre (T1041) et incident de chaîne multi-tactiques. Détails, seuils et limites : [docs/13_apt_rules_attack_mapping.md](docs/13_apt_rules_attack_mapping.md).
 
 ## Comment l'IA intervient dans le pipeline
 
@@ -104,9 +138,10 @@ Après la collecte de flux et l'annotation des scénarios :
     gnn-sdn-apt train-baseline --calibrate-threshold
     gnn-sdn-apt train-gnn --model gcn --epochs 100 --calibrate-threshold
     gnn-sdn-apt train-gnn --model gat --epochs 100 --calibrate-threshold
-    gnn-sdn-apt compare
+    gnn-sdn-apt compare --markdown reports/model_comparison.md
+    gnn-sdn-apt detection-delay --scores data/processed/alerts.jsonl
 
-Les commandes GCN/GAT requièrent l'extra ML. Il faut collecter suffisamment de fenêtres annotées comprenant les deux classes avant l'entraînement. Avec --calibrate-threshold et suffisamment de snapshots, un seuil est choisi sur une partition chronologique de validation séparée. Si ce découpage n'est pas viable, le seuil configuré est conservé et indiqué dans le rapport. Les métriques sont sauvegardées dans reports/.
+`detection-delay` mesure, pour chaque attaque annotée, le temps jusqu'à la première alerte sur l'hôte concerné ; une attaque manquée reste dans le dénominateur et les alertes hors annotation sont comptées comme fausses alertes. L'API Python expose aussi `bootstrap_metric_ci` (intervalle de confiance, avec rééchantillonnage par blocs pour les fenêtres corrélées). Les commandes GCN/GAT requièrent l'extra ML. Il faut collecter suffisamment de fenêtres annotées comprenant les deux classes avant l'entraînement. Avec --calibrate-threshold et suffisamment de snapshots, un seuil est choisi sur une partition chronologique de validation séparée. Si ce découpage n'est pas viable, le seuil configuré est conservé et indiqué dans le rapport. Les métriques sont sauvegardées dans reports/.
 
 ## Inférence et mitigation optionnelle
 
@@ -129,6 +164,7 @@ Les alertes et décisions sont écrites dans data/processed/. En cas de blocage 
 - docs/10_data_dictionary.md — dictionnaire des données
 - docs/11_siem_lightweight_design.md — conception du SIEM léger
 - docs/12_siem_module.md — ingestion et corrélation SIEM
+- docs/13_apt_rules_attack_mapping.md — règles APT, mapping ATT&CK, limites
 
 ## Vérifications et tests
 
@@ -164,4 +200,13 @@ Le service `gnn-sdn-apt-live` ingère également les lignes Ryu de `flow_stats.c
 
     gnn-sdn-apt-dashboard --host 127.0.0.1 --port 8080
 
-Ouvrir ensuite `http://127.0.0.1:8080`. Voir [docs/12_siem_module.md](docs/12_siem_module.md). La règle fan-out et les scores modèles sont des indicateurs, pas une preuve d'APT. Les événements non annotés conservent le label `-1`. Le dashboard n'offre aucune action de mitigation.
+Ouvrir ensuite `http://127.0.0.1:8080` : incidents (avec tactique/technique ATT&CK), latences de mitigation et événements récents. Le changement de statut d'un incident est possible via une API authentifiée, désactivée par défaut :
+
+    export GNN_SDN_DASHBOARD_TOKEN="<au moins 16 caractères>"
+    gnn-sdn-apt-dashboard --host 127.0.0.1 --enable-status-api
+
+    curl -X POST http://127.0.0.1:8080/api/incidents/<id>/status \
+         -H "Authorization: Bearer $GNN_SDN_DASHBOARD_TOKEN" \
+         -H "Content-Type: application/json" -d '{"status": "investigating"}'
+
+L'API n'est acceptée que sur une interface loopback (pas de TLS) et ne touche jamais aux règles OpenFlow. Voir [docs/12_siem_module.md](docs/12_siem_module.md). La règle fan-out et les scores modèles sont des indicateurs, pas une preuve d'APT. Les événements non annotés conservent le label `-1`. Le dashboard n'offre aucune action de mitigation.

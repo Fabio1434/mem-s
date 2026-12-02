@@ -25,6 +25,9 @@
 - [x] Ajouter SQLite pour l'indexation des événements et la persistance des incidents
 - [x] Ajouter des tests unitaires pour normalisation, stockage, corrélation et ingestion CSV Ryu
 - [x] Ajouter une ingestion CSV incrémentale avec curseur SQLite, reprise après redémarrage et détection de rotation/troncature
+- [x] Ajouter des règles APT multi-étapes (scan lent, beaconing, chaîne latérale, exfiltration, chaîne multi-tactiques) avec tags MITRE ATT&CK indicatifs
+- [x] Ajouter un scénario `apt_slow` et une capture synthétique multi-étapes
+- [ ] Calibrer les seuils des règles APT sur du trafic bénin réel et mesurer leurs faux positifs
 - [ ] Valider l'intégration de bout en bout dans Mininet/OVS/Ryu
 
 ## Phase 4 — Modélisation GNN
@@ -42,7 +45,8 @@
 - [x] Ajouter des identifiants stables d'incident et des niveaux de gravité
 - [x] Relier les scores baseline/GCN/GAT au stockage des incidents persistants
 - [x] Ajouter une machine à états SQLite pour open / investigating / contained / closed avec journal append-only
-- [ ] Ajouter une API authentifiée pour modifier le statut des incidents
+- [x] Ajouter une API authentifiée pour modifier le statut des incidents (jeton Bearer, loopback, désactivée par défaut)
+- [x] Outils d'évaluation : délai de détection, IC bootstrap par blocs, export Markdown
 - [ ] Évaluer la qualité de détection et les faux positifs
 
 ## Phase 6 — Mitigation SDN
@@ -56,7 +60,7 @@
 ## Phase 7 — Supervision
 - [x] Développer un tableau de bord local en lecture seule (stdlib, sans dépendance Flask)
 - [x] Afficher les événements et incidents récents, avec score de confiance
-- [ ] Afficher l'historique et les latences de mitigation
+- [x] Afficher l'historique et les latences de mitigation (panneau et `/api/mitigation`)
 
 ## Phase 8 — Évaluation scientifique et rédaction
 - [x] Définir le protocole d'évaluation et le dictionnaire des données

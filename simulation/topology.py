@@ -2,13 +2,13 @@
 """Reproducible Mininet topology for the GNN-SDN-APT research lab."""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 from mininet.cli import CLI
 from mininet.log import info, setLogLevel
 from mininet.net import Mininet
 from mininet.node import OVSSwitch, RemoteController
-import sys
-from pathlib import Path
-
 from mininet.topo import Topo
 
 ROOT = Path(__file__).resolve().parents[1]

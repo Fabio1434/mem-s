@@ -25,5 +25,7 @@ jobs:
         run: python -m compileall -q src simulation sdn scripts
       - name: Run full offline synthetic pipeline (baseline, GCN, GAT)
         run: python scripts/run_demo.py --output-dir /tmp/gnn-sdn-apt-demo --with-gnn --epochs 2
+      - name: Replay the synthetic multi-stage APT capture through the SIEM rules
+        run: python scripts/run_apt_demo.py --output-dir /tmp/gnn-sdn-apt-aptdemo --clean
       - name: Run unit and regression tests
         run: pytest -q

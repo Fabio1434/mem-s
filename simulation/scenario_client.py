@@ -34,14 +34,14 @@ def listen(port: int, seconds: float, output_path: str) -> None:
         while time.monotonic() < deadline:
             try:
                 connection, _ = server.accept()
-            except socket.timeout:
+            except TimeoutError:
                 break
             with connection:
                 connection.settimeout(2.0)
                 while True:
                     try:
                         chunk = connection.recv(8192)
-                    except socket.timeout:
+                    except TimeoutError:
                         break
                     if not chunk:
                         break

@@ -9,7 +9,7 @@ class FakeHost:
     def __init__(self, name, ip, log):
         self.name, self._ip, self.log = name, ip, log
 
-    def IP(self):  # noqa: N802 - Mininet API
+    def IP(self):
         return self._ip
 
     def cmd(self, command):

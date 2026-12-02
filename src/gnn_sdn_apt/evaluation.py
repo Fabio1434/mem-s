@@ -7,7 +7,6 @@ from typing import Any
 
 import pandas as pd
 
-
 REPORT_FIELDS = [
     "model",
     "split_method",
@@ -91,9 +90,9 @@ def summarize_mitigation_events(path: str | Path) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # Detection-delay and uncertainty tools                                       #
 # --------------------------------------------------------------------------- #
-import csv  # noqa: E402
-import random  # noqa: E402
-import statistics  # noqa: E402
+import csv
+import random
+import statistics
 
 
 def read_jsonl_records(path: str | Path) -> list[dict[str, Any]]:

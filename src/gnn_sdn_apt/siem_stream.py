@@ -6,9 +6,10 @@ import hashlib
 import io
 import json
 import sqlite3
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from .apt_rules import AptRuleConfig, correlate_apt_patterns
 from .siem import SQLiteSiemStore, correlate_events

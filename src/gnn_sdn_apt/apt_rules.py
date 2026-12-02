@@ -14,13 +14,15 @@ measure false positives on benign traffic before drawing any conclusion.
 """
 from __future__ import annotations
 
+import itertools
 import math
 import statistics
 import uuid
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, fields
 from datetime import datetime
-from typing import Any, Iterable, Mapping
+from typing import Any
 
 from .attack_mapping import ATTACK_MAPPING, CHAIN_RULE_ID, attack_for_rule
 from .siem import _utc_timestamp, correlate_events, normalize_event
@@ -70,7 +72,7 @@ class AptRuleConfig:
             raise ValueError("chain_min_tactics must be >= 2")
 
     @classmethod
-    def from_mapping(cls, values: Mapping[str, Any] | None) -> "AptRuleConfig":
+    def from_mapping(cls, values: Mapping[str, Any] | None) -> AptRuleConfig:
         """Build from a YAML mapping; unknown keys are ignored, lists become tuples."""
         values = dict(values or {})
         known = {item.name for item in fields(cls)}
@@ -204,7 +206,7 @@ def _beaconing(flows: list[_Flow], cfg: AptRuleConfig) -> list[dict[str, Any]]:
         if len(items) < cfg.beacon_min_occurrences:
             continue
         times = sorted(f.first_ts for f in items)
-        gaps = [b - a for a, b in zip(times, times[1:])]
+        gaps = [b - a for a, b in itertools.pairwise(times)]
         mean_gap = statistics.fmean(gaps)
         if mean_gap < cfg.beacon_min_interval_seconds:
             continue
@@ -283,9 +285,10 @@ def _exfiltration(flows: list[_Flow], cfg: AptRuleConfig) -> list[dict[str, Any]
         for anchor in items:  # a window starting at a flow is enough to find the maximum
             sent = _window_bytes(items, anchor.first_ts, cfg.exfil_window_seconds)
             back = _window_bytes(reverse, anchor.first_ts, cfg.exfil_window_seconds)
-            if sent >= cfg.exfil_min_bytes and sent >= cfg.exfil_asymmetry_ratio * max(back, 1.0):
-                if best is None or sent > best[0]:
-                    best = (sent, back, anchor.first_ts)
+            qualifies = (sent >= cfg.exfil_min_bytes
+                         and sent >= cfg.exfil_asymmetry_ratio * max(back, 1.0))
+            if qualifies and (best is None or sent > best[0]):
+                best = (sent, back, anchor.first_ts)
         if best is None:
             continue
         sent, back, begin = best

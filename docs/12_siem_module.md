@@ -29,7 +29,11 @@ siem:
   min_distinct_destinations: 5
 ```
 
-L'ingestion et la création des incidents sont passives : elles ne modifient pas les règles OpenFlow et n'activent pas la mitigation. Les scores ne constituent pas une preuve d'APT. La base SQLite est créée automatiquement. Le cycle de vie des incidents accepte les transitions contrôlées `open → investigating → contained → closed` (avec retour possible de `investigating` vers `open`) et journalise chaque changement. L'endpoint d'historique est en lecture seule.
+L'ingestion et la création des incidents sont passives : elles ne modifient pas les règles OpenFlow et n'activent pas la mitigation. Les scores ne constituent pas une preuve d'APT. La base SQLite est créée automatiquement. Le cycle de vie des incidents accepte les transitions contrôlées `open → investigating → contained → closed` (avec retour possible de `investigating` vers `open`) et journalise chaque changement. L'endpoint d'historique est en lecture seule. Le tableau de bord expose aussi `/api/mitigation` (résumé et dernières latences décision→action) et, uniquement avec `--enable-status-api`, `POST /api/incidents/<id>/status` (jeton Bearer dans `GNN_SDN_DASHBOARD_TOKEN`, ≥ 16 caractères, interface loopback seulement, corps ≤ 4 Ko, transitions validées et journalisées).
+
+## Règles APT multi-étapes
+
+Si `siem.apt_rules.enabled` est vrai, l'ingestion incrémentale exécute aussi les règles de [docs/13](13_apt_rules_attack_mapping.md) (scan lent, beaconing, chaîne latérale, exfiltration, chaîne multi-tactiques) sur l'historique SQLite. Les incidents portent un tag ATT&CK indicatif (colonne `attack_json`, ajoutée automatiquement aux anciennes bases) et conservent leur statut lors des ré-ingestions.
 
 ## Tableau de bord local en lecture seule
 
