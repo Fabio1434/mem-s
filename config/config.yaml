@@ -45,3 +45,20 @@ siem:
   enabled: true
   correlation_window_seconds: 60
   min_distinct_destinations: 5
+  # Multi-stage (APT-like) correlation rules mapped to MITRE ATT&CK (indicative only).
+  # Lab-scale defaults for the 5-host topology; tune on benign traffic before trusting.
+  apt_rules:
+    enabled: true
+    history_window_seconds: 3600
+    slow_min_destinations: 4
+    slow_min_span_seconds: 120
+    beacon_min_occurrences: 6
+    beacon_max_jitter_cv: 0.2
+    beacon_min_interval_seconds: 5
+    lateral_window_seconds: 600
+    admin_ports: [22, 135, 445, 3389, 5985]
+    exfil_min_bytes: 100000
+    exfil_asymmetry_ratio: 5
+    exfil_window_seconds: 300
+    chain_min_tactics: 2
+    allowlist_hosts: []

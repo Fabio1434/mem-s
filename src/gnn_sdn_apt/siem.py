@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from .attack_mapping import attack_for_rule
+
 
 def _utc_timestamp(value: Any = None) -> str:
     """Return an ISO-8601 UTC timestamp; accept epoch seconds or ISO strings."""
@@ -116,7 +118,8 @@ class SQLiteSiemStore:
                     first_seen TEXT NOT NULL,
                     last_seen TEXT NOT NULL,
                     event_ids_json TEXT NOT NULL,
-                    summary TEXT NOT NULL
+                    summary TEXT NOT NULL,
+                    attack_json TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
                 CREATE TABLE IF NOT EXISTS incident_history (
@@ -130,6 +133,10 @@ class SQLiteSiemStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_incident_history_id ON incident_history(incident_id, history_id);
             """)
+            # Forward-compatible migration for databases created before ATT&CK tagging.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(incidents)")}
+            if "attack_json" not in columns:
+                db.execute("ALTER TABLE incidents ADD COLUMN attack_json TEXT NOT NULL DEFAULT ''")
 
     def _connect(self):
         db = sqlite3.connect(self.path)
@@ -159,6 +166,31 @@ class SQLiteSiemStore:
             ).fetchall()
         return [json.loads(row["payload_json"]) for row in rows]
 
+    def list_events_since(self, since_epoch: float, *, limit: int = 50000) -> list[dict[str, Any]]:
+        """Return events at or after ``since_epoch`` in chronological order."""
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        since = _utc_timestamp(float(since_epoch))
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT payload_json FROM events WHERE timestamp >= ? ORDER BY timestamp ASC LIMIT ?",
+                (since, limit),
+            ).fetchall()
+        return [json.loads(row["payload_json"]) for row in rows]
+
+    def upsert_findings(self, findings: Iterable[Mapping[str, Any]]) -> int:
+        """Persist correlation findings, keeping the analyst-set status of known incidents."""
+        previous = {item["incident_id"]: item for item in self.list_incidents()}
+        count = 0
+        for finding in findings:
+            record = dict(finding)
+            existing = previous.get(record["incident_id"])
+            if existing:
+                record["status"] = existing["status"]
+            self.upsert_incident(record)
+            count += 1
+        return count
+
     def upsert_incident(self, incident: Mapping[str, Any]) -> dict[str, Any]:
         required = ("incident_id", "rule_id", "host", "status", "severity",
                     "confidence", "first_seen", "last_seen", "summary")
@@ -167,18 +199,23 @@ class SQLiteSiemStore:
             raise ValueError("missing incident fields: " + ", ".join(missing))
         record = dict(incident)
         record.setdefault("event_ids", [])
+        attack = record.get("attack")
+        attack_json = json.dumps(attack, ensure_ascii=False, sort_keys=True) if attack else ""
         with self._connect() as db:
             db.execute(
                 """INSERT INTO incidents
-                (incident_id,rule_id,host,status,severity,confidence,first_seen,last_seen,event_ids_json,summary)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
+                (incident_id,rule_id,host,status,severity,confidence,first_seen,last_seen,
+                 event_ids_json,summary,attack_json)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(incident_id) DO UPDATE SET
                   status=excluded.status, severity=excluded.severity,
                   confidence=excluded.confidence, last_seen=excluded.last_seen,
-                  event_ids_json=excluded.event_ids_json, summary=excluded.summary""",
+                  event_ids_json=excluded.event_ids_json, summary=excluded.summary,
+                  attack_json=excluded.attack_json""",
                 (record["incident_id"], record["rule_id"], record["host"], record["status"],
                  record["severity"], float(record["confidence"]), record["first_seen"],
-                 record["last_seen"], json.dumps(record["event_ids"]), record["summary"]),
+                 record["last_seen"], json.dumps(record["event_ids"]), record["summary"],
+                 attack_json),
             )
         return record
 
@@ -189,12 +226,7 @@ class SQLiteSiemStore:
                                   (status,)).fetchall()
             else:
                 rows = db.execute("SELECT * FROM incidents ORDER BY last_seen DESC").fetchall()
-        result = []
-        for row in rows:
-            item = dict(row)
-            item["event_ids"] = json.loads(item.pop("event_ids_json"))
-            result.append(item)
-        return result
+        return [self._incident_row(row) for row in rows]
 
 
     def transition_incident(
@@ -246,6 +278,8 @@ class SQLiteSiemStore:
     def _incident_row(row: sqlite3.Row) -> dict[str, Any]:
         item = dict(row)
         item["event_ids"] = json.loads(item.pop("event_ids_json"))
+        attack_json = item.pop("attack_json", "") or ""
+        item["attack"] = json.loads(attack_json) if attack_json else None
         return item
 
     def list_incident_history(self, incident_id: str) -> list[dict[str, Any]]:
@@ -299,5 +333,6 @@ def correlate_events(
             "event_ids": sorted({e["event_id"] for e in observations}),
             "summary": f"{host} contacted {len(destinations)} distinct destinations in a {window_seconds}s window.",
             "evidence": {"distinct_destinations": destinations, "observation_count": len(observations)},
+            "attack": attack_for_rule("SDN-RECON-FANOUT-001"),
         })
     return sorted(findings, key=lambda item: (item["first_seen"], item["host"]))

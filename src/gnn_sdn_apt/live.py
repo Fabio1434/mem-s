@@ -56,12 +56,14 @@ def run_once(
             paths.get("siem_db", "data/siem/siem.db"),
             window_seconds=int(siem_config.get("correlation_window_seconds", 60)),
             min_distinct_destinations=int(siem_config.get("min_distinct_destinations", 5)),
+            apt_rules=siem_config.get("apt_rules"),
         )
         LOGGER.info(
-            "SIEM ingestion: events=%d recent=%d findings=%d",
+            "SIEM ingestion: events=%d recent=%d findings=%d apt_findings=%d",
             siem_result["events_read"],
             siem_result.get("recent_events", 0),
             siem_result["findings"],
+            siem_result.get("apt_findings", 0),
         )
 
     features = prepare_flow_file(

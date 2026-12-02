@@ -8,8 +8,9 @@ import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
+from .apt_rules import AptRuleConfig, correlate_apt_patterns
 from .siem import SQLiteSiemStore, correlate_events
 
 
@@ -39,6 +40,7 @@ def ingest_ryu_csv_incremental(
     *,
     window_seconds: int = 60,
     min_distinct_destinations: int = 5,
+    apt_rules: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Consume only complete CSV records added since the previous successful poll.
 
@@ -192,10 +194,28 @@ def ingest_ryu_csv_incremental(
             finding["status"] = existing["status"]
         store.upsert_incident(finding)
 
+    apt_findings = 0
+    if apt_rules and bool(apt_rules.get("enabled", True)) and all_recent:
+        history = float(apt_rules.get("history_window_seconds", 3600))
+        rule_config = AptRuleConfig.from_mapping({
+            "fanout_window_seconds": window_seconds,
+            "fanout_min_destinations": min_distinct_destinations,
+            **{k: v for k, v in apt_rules.items()
+               if k not in ("enabled", "history_window_seconds")},
+        })
+        # History is measured from the newest observation so replayed captures work.
+        long_window = store.list_events_since(newest - history)
+        multi_stage = [
+            f for f in correlate_apt_patterns(long_window, rule_config)
+            if f["rule_id"] != "SDN-RECON-FANOUT-001"  # already persisted above
+        ]
+        apt_findings = store.upsert_findings(multi_stage)
+
     return {
         "events_read": events_read,
         "recent_events": len(recent),
         "findings": len(findings),
+        "apt_findings": apt_findings,
         "database": str(database_path),
         "cursor_reset": reset,
     }

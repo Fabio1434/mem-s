@@ -138,3 +138,105 @@ def generate_demo_capture(
         "graph_windows_expected": (polls + 1) // 2,
         "note": "Synthetic software-smoke-test data only; not real attack evidence.",
     }
+
+
+def generate_apt_capture(
+    raw_path: str | Path,
+    labels_path: str | Path,
+    seed: int = 7,
+) -> dict[str, int | str]:
+    """Write a synthetic, multi-stage "low and slow" APT-like capture (Ryu-shaped CSV).
+
+    Timeline of the compromised host 10.0.0.3 (all times in seconds, 5 s polling):
+
+    * 0-160    slow discovery: one new destination every 40 s (never a burst)
+    * 60-270   beaconing to 10.0.0.9:443 roughly every 30 s (+/- one poll)
+    * 400/430  lateral chain 10.0.0.3 -> 10.0.0.5:445 then 10.0.0.5 -> 10.0.0.6:445
+    * 500-540  ~600 kB sent by 10.0.0.6 to 10.0.0.9:443 (exfiltration-like)
+
+    Benign background: 10.0.0.1 -> 10.0.0.2:80 with irregular (exponential) request gaps.
+    Synthetic plumbing for tests and demos only: not evidence of real APT detection.
+    """
+    rng = random.Random(seed)
+    interval = 5.0
+    start_time = 1_800_000_000.0
+    duration = 700.0
+    mac = lambda host: f"00:00:00:00:00:{host:02x}"  # noqa: E731
+    flows: list[dict] = []
+
+    def add(src, dst, sport, dport, start, length, total_bytes, total_packets):
+        flows.append({"src": src, "dst": dst, "sport": sport, "dport": dport,
+                      "start": start, "length": max(length, interval),
+                      "bytes": total_bytes, "packets": total_packets})
+
+    # Benign: irregular short HTTP requests plus one long-lived keep-alive flow.
+    add("10.0.0.1", "10.0.0.2", 40100, 80, 0.0, duration, 60_000, 600)
+    add("10.0.0.2", "10.0.0.1", 80, 40100, 0.0, duration, 240_000, 900)
+    clock, port = 10.0, 41000
+    while clock < duration - 40:
+        slot = round(clock / interval) * interval
+        add("10.0.0.1", "10.0.0.2", port, 80, slot, 5, rng.randint(800, 4000), rng.randint(6, 20))
+        add("10.0.0.2", "10.0.0.1", 80, port, slot, 5, rng.randint(6000, 40000), rng.randint(8, 30))
+        port += 1
+        clock += rng.expovariate(1 / 40.0)
+
+    # Stage 1: slow discovery from the compromised host.
+    for index, (target, dport) in enumerate(
+            [(4, 8080), (5, 80), (6, 443), (7, 8080), (8, 80)]):
+        add("10.0.0.3", f"10.0.0.{target}", 45000 + index, dport, index * 40.0, 5, 180, 3)
+
+    # Stage 2: beaconing with at most one poll of jitter.
+    when = 60.0
+    for index in range(8):
+        add("10.0.0.3", "10.0.0.9", 46000 + index, 443, when, 5, 420, 6)
+        add("10.0.0.9", "10.0.0.3", 443, 46000 + index, when, 5, 300, 4)
+        when += 30.0 + rng.choice([-interval, 0.0, 0.0, interval])
+
+    # Stage 3: lateral chain on SMB.
+    add("10.0.0.3", "10.0.0.5", 47000, 445, 400.0, 20, 4_000, 30)
+    add("10.0.0.5", "10.0.0.6", 47001, 445, 430.0, 20, 4_000, 30)
+
+    # Stage 4: asymmetric bulk transfer.
+    add("10.0.0.6", "10.0.0.9", 48000, 443, 500.0, 40, 600_000, 420)
+    add("10.0.0.9", "10.0.0.6", 443, 48000, 500.0, 40, 2_000, 30)
+
+    records = []
+    for poll in range(int(duration / interval) + 1):
+        offset = poll * interval
+        for flow in flows:
+            if offset < flow["start"] or offset > flow["start"] + flow["length"] + interval:
+                continue
+            progress = min(1.0, (offset - flow["start"] + interval) / flow["length"])
+            records.append({
+                "timestamp": start_time + offset, "datapath_id": 1, "in_port": 1,
+                "eth_src": mac(int(flow["src"].rsplit(".", 1)[1])),
+                "eth_dst": mac(int(flow["dst"].rsplit(".", 1)[1])),
+                "ip_src": flow["src"], "ip_dst": flow["dst"], "ip_proto": 6,
+                "src_port": flow["sport"], "dst_port": flow["dport"],
+                "packet_count": int(flow["packets"] * progress),
+                "byte_count": int(flow["bytes"] * progress),
+                "duration_sec": min(offset - flow["start"] + interval, flow["length"] + interval),
+            })
+
+    raw_file, annotation_file = Path(raw_path), Path(labels_path)
+    raw_file.parent.mkdir(parents=True, exist_ok=True)
+    annotation_file.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(records, columns=RAW_COLUMNS).to_csv(raw_file, index=False)
+    stages = [
+        ("10.0.0.1", 0, duration, 0, "apt_demo_normal"),
+        ("10.0.0.3", 0, 170, 1, "apt_stage1_slow_discovery"),
+        ("10.0.0.3", 60, 300, 1, "apt_stage2_c2_beacon"),
+        ("10.0.0.3", 400, 430, 1, "apt_stage3_lateral_movement"),
+        ("10.0.0.5", 430, 455, 1, "apt_stage3_lateral_movement"),
+        ("10.0.0.6", 500, 550, 1, "apt_stage4_exfiltration"),
+    ]
+    pd.DataFrame([
+        {"timestamp_start": start_time + a - 1, "timestamp_end": start_time + b + 1,
+         "src_ip": src, "dst_ip": "", "label": label, "scenario": name}
+        for src, a, b, label, name in stages
+    ], columns=LABEL_COLUMNS).to_csv(annotation_file, index=False)
+    return {
+        "raw_file": str(raw_file), "labels_file": str(annotation_file),
+        "rows": len(records), "stages": 4,
+        "note": "Synthetic multi-stage data for software tests only; not real attack evidence.",
+    }
