@@ -6,7 +6,7 @@ Les règles multi-étapes (`gnn_sdn_apt.apt_rules`) complètent la règle fan-ou
 
 | Règle | Comportement observé | ATT&CK (indicatif) | Gravité |
 |---|---|---|---|
-| `SDN-RECON-FANOUT-001` | ≥ 5 destinations distinctes en 60 s | TA0007 Discovery · T1046 | medium/high |
+| `SDN-RECON-FANOUT-001` | ≥ N destinations distinctes dans une fenêtre glissante de 60 s (N = 5 par défaut de la bibliothèque, 4 dans `config.yaml` : la topologie n'a que 4 cibles possibles par hôte) | TA0007 Discovery · T1046 | medium/high |
 | `SDN-RECON-SLOW-001` | ≥ 4 destinations sur ≥ 120 s **sans** jamais atteindre le seuil fan-out | TA0007 · T1046 | medium |
 | `SDN-C2-BEACON-001` | ≥ 6 nouvelles connexions src→dst:port, intervalle moyen ≥ 5 s, gigue (CV) ≤ 0,2 | TA0011 Command and Control · T1071 | high |
 | `SDN-LATERAL-CHAIN-001` | A→B puis B→C (C≠A) sur ports d'administration (22, 135, 445, 3389, 5985) en ≤ 600 s | TA0008 Lateral Movement · T1021 | high |
@@ -19,6 +19,7 @@ Tous les seuils sont dans `siem.apt_rules` (`config/config.yaml`). Ce sont des v
 
 ## Principes de conception
 
+- **Fenêtre glissante, pas tranches d'horloge.** Une rafale n'est jamais coupée par une frontière de minute : avec des tranches fixes, un scan de 9 s à cheval sur une frontière était vu comme deux petits groupes et passait sous le seuil.
 - **Un flux n'est pas une connexion.** Les compteurs OpenFlow sont cumulatifs : interroger 30 fois le même flux ne produit pas 30 connexions. Les flux sont regroupés par 5-uplet ; un nouveau port source éphémère compte comme une nouvelle connexion.
 - **Volume par fenêtre glissante, pas cumul.** Un cumul sur toute la durée finirait par dépasser n'importe quel seuil pour un client légitime.
 - **Réponses de service exclues du volume sortant.** Un serveur qui répond (port source < 1024, port destination éphémère) envoie légitimement plus qu'il ne reçoit.

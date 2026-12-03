@@ -294,18 +294,50 @@ class SQLiteSiemStore:
         return [dict(row) for row in rows]
 
 
+def sliding_distinct_windows(
+    items: list[tuple[float, str]], window_seconds: float, minimum: int,
+) -> list[tuple[int, int, int]]:
+    """Episodes where >= ``minimum`` distinct values occur within one sliding window.
+
+    ``items`` are (epoch, value) pairs sorted by epoch. A window starts at each item
+    and covers ``[t, t + window_seconds)``; overlapping qualifying windows merge into
+    one episode. Returns (start_index, end_index_exclusive, peak_distinct) per episode.
+    Unlike fixed clock-aligned buckets, a burst is never split by a bucket boundary.
+    """
+    counts: dict[str, int] = {}
+    right = 0
+    episodes: list[list[int]] = []
+    for left, (start, _value) in enumerate(items):
+        while right < len(items) and items[right][0] < start + window_seconds:
+            counts[items[right][1]] = counts.get(items[right][1], 0) + 1
+            right += 1
+        distinct = len(counts)
+        if distinct >= minimum:
+            if episodes and left < episodes[-1][1]:
+                episodes[-1][1] = max(episodes[-1][1], right)
+                episodes[-1][2] = max(episodes[-1][2], distinct)
+            else:
+                episodes.append([left, right, distinct])
+        counts[items[left][1]] -= 1
+        if counts[items[left][1]] == 0:
+            del counts[items[left][1]]
+    return [(a, b, c) for a, b, c in episodes]
+
+
 def correlate_events(
     events: Iterable[Mapping[str, Any]], *, window_seconds: int = 60,
     min_distinct_destinations: int = 5,
 ) -> list[dict[str, Any]]:
     """Detect explainable fan-out/reconnaissance patterns per source host.
 
-    Only explicit observations are used. Unknown labels remain unknown (-1);
-    this rule output is an analytic finding, not proof of an APT.
+    A source is flagged when it contacts at least ``min_distinct_destinations``
+    distinct hosts within any sliding ``window_seconds`` window. Only explicit
+    observations are used. Unknown labels remain unknown (-1); this rule output is
+    an analytic finding, not proof of an APT.
     """
     if window_seconds < 1 or min_distinct_destinations < 2:
         raise ValueError("window_seconds must be >= 1 and min_distinct_destinations >= 2")
-    groups: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
+    by_host: dict[str, list[tuple[float, dict[str, Any]]]] = defaultdict(list)
     for raw in events:
         event = normalize_event(raw)
         host = event.get("src_ip") or event.get("host")
@@ -313,27 +345,37 @@ def correlate_events(
         if not host or not destination:
             continue
         epoch = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).timestamp()
-        bucket = int(epoch // window_seconds)
-        groups[(str(host), bucket)].append(event)
+        by_host[str(host)].append((epoch, event))
 
     findings = []
-    for (host, bucket), observations in groups.items():
-        destinations = sorted({e["dst_ip"] for e in observations if e.get("dst_ip")})
-        if len(destinations) < min_distinct_destinations:
-            continue
-        timestamps = [e["timestamp"] for e in observations]
-        findings.append({
-            "incident_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"sdn-recon:{host}:{bucket}")),
-            "rule_id": "SDN-RECON-FANOUT-001",
-            "host": host,
-            "status": "open",
-            "severity": "medium" if len(destinations) < min_distinct_destinations * 2 else "high",
-            "confidence": min(0.99, 0.55 + 0.05 * (len(destinations) - min_distinct_destinations)),
-            "first_seen": min(timestamps),
-            "last_seen": max(timestamps),
-            "event_ids": sorted({e["event_id"] for e in observations}),
-            "summary": f"{host} contacted {len(destinations)} distinct destinations in a {window_seconds}s window.",
-            "evidence": {"distinct_destinations": destinations, "observation_count": len(observations)},
-            "attack": attack_for_rule("SDN-RECON-FANOUT-001"),
-        })
+    for host, entries in by_host.items():
+        entries.sort(key=lambda item: item[0])
+        series = [(epoch, str(event["dst_ip"])) for epoch, event in entries]
+        for begin, finish, peak in sliding_distinct_windows(
+                series, window_seconds, min_distinct_destinations):
+            observations = [event for _epoch, event in entries[begin:finish]]
+            # Destinations of the busiest window: the evidence for the stated count.
+            peak_destinations: list[str] = []
+            for left in range(begin, finish):
+                window = {v for t, v in series[left:finish] if t < series[left][0] + window_seconds}
+                if len(window) == peak:
+                    peak_destinations = sorted(window)
+                    break
+            timestamps = [e["timestamp"] for e in observations]
+            bucket = int(entries[begin][0] // window_seconds)
+            findings.append({
+                "incident_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"sdn-recon:{host}:{bucket}")),
+                "rule_id": "SDN-RECON-FANOUT-001",
+                "host": host,
+                "status": "open",
+                "severity": "medium" if peak < min_distinct_destinations * 2 else "high",
+                "confidence": min(0.99, 0.55 + 0.05 * (peak - min_distinct_destinations)),
+                "first_seen": min(timestamps),
+                "last_seen": max(timestamps),
+                "event_ids": sorted({e["event_id"] for e in observations}),
+                "summary": f"{host} contacted {peak} distinct destinations in a {window_seconds}s window.",
+                "evidence": {"distinct_destinations": peak_destinations,
+                             "observation_count": len(observations)},
+                "attack": attack_for_rule("SDN-RECON-FANOUT-001"),
+            })
     return sorted(findings, key=lambda item: (item["first_seen"], item["host"]))

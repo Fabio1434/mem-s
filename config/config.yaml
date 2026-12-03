@@ -44,7 +44,8 @@ siem:
   # Passive ingestion/correlation is safe to run in observation-only mode.
   enabled: true
   correlation_window_seconds: 60
-  min_distinct_destinations: 5
+  # 4 = number of other hosts in the 5-host lab: a threshold of 5 could never fire here.
+  min_distinct_destinations: 4
   # Multi-stage (APT-like) correlation rules mapped to MITRE ATT&CK (indicative only).
   # Lab-scale defaults for the 5-host topology; tune on benign traffic before trusting.
   apt_rules:

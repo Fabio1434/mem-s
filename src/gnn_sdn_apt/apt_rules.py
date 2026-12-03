@@ -25,7 +25,7 @@ from datetime import datetime
 from typing import Any
 
 from .attack_mapping import ATTACK_MAPPING, CHAIN_RULE_ID, attack_for_rule
-from .siem import _utc_timestamp, correlate_events, normalize_event
+from .siem import _utc_timestamp, correlate_events, normalize_event, sliding_distinct_windows
 
 MAX_EVIDENCE_EVENT_IDS = 500
 
@@ -166,6 +166,14 @@ def _incident(rule_id: str, host: str, key: str, *, severity: str, confidence: f
     }
 
 
+def _peak_distinct(series: list[tuple[float, str]], window: float) -> int:
+    """Largest number of distinct values inside any sliding window."""
+    peak = 0
+    for left, (start, _value) in enumerate(series):
+        peak = max(peak, len({v for t, v in series[left:] if t < start + window}))
+    return peak
+
+
 def _slow_recon(flows: list[_Flow], cfg: AptRuleConfig) -> list[dict[str, Any]]:
     by_src: dict[str, list[_Flow]] = defaultdict(list)
     for flow in flows:
@@ -176,12 +184,10 @@ def _slow_recon(flows: list[_Flow], cfg: AptRuleConfig) -> list[dict[str, Any]]:
         span = max(f.first_ts for f in items) - min(f.first_ts for f in items)
         if len(destinations) < cfg.slow_min_destinations or span < cfg.slow_min_span_seconds:
             continue
-        buckets: dict[int, set[str]] = defaultdict(set)
-        for flow in items:
-            buckets[int(flow.first_ts // cfg.fanout_window_seconds)].add(flow.dst)
-        peak = max(len(dsts) for dsts in buckets.values())
-        if peak >= cfg.fanout_min_destinations:
+        series = sorted((f.first_ts, f.dst) for f in items)
+        if sliding_distinct_windows(series, cfg.fanout_window_seconds, cfg.fanout_min_destinations):
             continue  # the classic fan-out rule already covers this burst
+        peak = _peak_distinct(series, cfg.fanout_window_seconds)
         findings.append(_incident(
             "SDN-RECON-SLOW-001", src, src, severity="medium",
             confidence=0.6 + 0.05 * (len(destinations) - cfg.slow_min_destinations),
