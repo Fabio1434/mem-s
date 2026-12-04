@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import os
+import random
 import time
 from pathlib import Path
 from typing import Any
@@ -75,7 +76,10 @@ def run_scenario(net: Any, name: str) -> str:
     if normalized == "apt_slow":
         return _run_apt_slow(net, addresses, script)
 
-    return "Unknown scenario. Use: normal, recon, lateral, exfil, apt_slow."
+    if normalized == "benign_mix":
+        return _run_benign_mix(net, addresses, script)
+
+    return "Unknown scenario. Use: normal, recon, lateral, exfil, apt_slow, benign_mix."
 
 
 def _stage_gap() -> float:
@@ -129,3 +133,34 @@ def _run_apt_slow(net: Any, addresses: dict[str, str], script: str) -> str:
     h3.cmd(f"python3 {script} send --target {addresses['h5']} --port 9001 --bytes 262144")
     _append_label(t3 - 1, time.time() + 5, addresses["h3"], addresses["h5"], 1, "apt_stage4_exfiltration")
     return "Slow multi-stage APT-like scenario completed and labeled (4 stages)."
+
+
+
+def _run_benign_mix(net: Any, addresses: dict[str, str], script: str) -> str:
+    """Irregular, bounded benign traffic used to calibrate false positives of the rules.
+
+    h1 sends small requests of random size to the h2 service at exponentially
+    distributed intervals (mean ``GNN_SDN_BENIGN_GAP`` seconds, default 20), and h3
+    pings h4 now and then. Fixed seed: the sequence is reproducible across runs.
+    """
+    try:
+        mean_gap = min(120.0, max(1.0, float(os.environ.get("GNN_SDN_BENIGN_GAP", "20"))))
+    except ValueError:
+        mean_gap = 20.0
+    requests = 12
+    rng = random.Random(42)
+    h1, h2, h3 = net.get("h1"), net.get("h2"), net.get("h3")
+    start = time.time()
+    h2.cmd(f"python3 {script} listen --port 9001 --seconds {int(requests * mean_gap * 2 + 60)} "
+           "--output /tmp/gnn-sdn-benign-received.txt >/tmp/gnn-sdn-benign-listener.log 2>&1 &")
+    time.sleep(0.5)
+    for index in range(requests):
+        h1.cmd(f"python3 {script} send --target {addresses['h2']} --port 9001 "
+               f"--bytes {rng.randint(2_000, 20_000)}")
+        if index % 4 == 3:
+            h3.cmd(f"ping -c 2 -W 1 {addresses['h4']}")
+        time.sleep(rng.expovariate(1.0 / mean_gap))
+    end = time.time() + 5
+    _append_label(start - 1, end, addresses["h1"], addresses["h2"], 0, "benign_mix")
+    _append_label(start - 1, end, addresses["h3"], addresses["h4"], 0, "benign_mix")
+    return "Irregular benign traffic completed and labeled (12 requests)."

@@ -36,10 +36,10 @@ class ResearchCLI(CLI):
     """Mininet CLI extended with reproducible, labeled scenarios."""
 
     def do_scenario(self, line):
-        """Run a bounded scenario: scenario normal|recon|lateral|exfil|apt_slow."""
+        """Run a bounded scenario: scenario normal|recon|lateral|exfil|apt_slow|benign_mix."""
         name = line.strip().lower()
         if not name:
-            info("Usage: scenario normal|recon|lateral|exfil|apt_slow\n")
+            info("Usage: scenario normal|recon|lateral|exfil|apt_slow|benign_mix\n")
             return
         result = run_scenario(self.mn, name)
         info(f"*** {result}\n")
@@ -52,6 +52,7 @@ class ResearchCLI(CLI):
             "  scenario recon   - bounded TCP connection attempts\n"
             "  scenario lateral - controlled internal connection attempts\n"
             "  scenario exfil   - fixed-size dummy transfer to a lab sink\n"
+            "  scenario benign_mix - irregular benign requests, to calibrate rule false positives\n"
             "  scenario apt_slow - slow multi-stage chain (discovery, beacon, lateral, exfil), ~5 min\n"
         )
 

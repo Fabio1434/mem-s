@@ -61,6 +61,21 @@ def main() -> None:
     mitigation = commands.add_parser("summarize-mitigation", help="summarize Ryu decision-action timings")
     mitigation.add_argument("--events", default=None)
 
+    rules = commands.add_parser("evaluate-rules", help="score the APT rules against annotated captures")
+    rules.add_argument("--raw-input", default=None, help="flow CSV (default: configured raw flows)")
+    rules.add_argument("--labels", default=None, help="annotation CSV")
+    rules.add_argument("--step", type=float, default=30.0, help="replay step in seconds")
+    rules.add_argument("--grace", type=float, default=30.0, help="seconds around an annotation still attributed to it")
+
+    freeze = commands.add_parser("freeze-dataset", help="copy capture+labels+config read-only with checksums")
+    freeze.add_argument("--out-dir", required=True)
+    freeze.add_argument("--raw-input", default=None)
+    freeze.add_argument("--labels", default=None)
+    freeze.add_argument("--note", default="")
+
+    verify = commands.add_parser("verify-dataset", help="check a frozen dataset against its manifest")
+    verify.add_argument("--dir", required=True)
+
     args = parser.parse_args()
     config = load_config(args.config)
     paths = config["paths"]
@@ -97,6 +112,27 @@ def main() -> None:
         reports_dir = args.reports_dir or paths["reports"]
         output_path = args.output or str(Path(reports_dir) / "model_comparison.csv")
         _print_json(compare_model_reports(reports_dir, output_path, args.markdown))
+    elif args.command == "evaluate-rules":
+        from .apt_rules import AptRuleConfig
+        from .rule_eval import evaluate_rules
+
+        rule_config = AptRuleConfig.from_mapping((config.get("siem") or {}).get("apt_rules"))
+        _print_json(evaluate_rules(
+            args.raw_input or paths["raw_flows"], args.labels or paths["scenario_labels"],
+            rule_config, step_seconds=args.step, grace_seconds=args.grace))
+    elif args.command == "freeze-dataset":
+        from .freeze import freeze_dataset
+
+        _print_json(freeze_dataset(
+            args.raw_input or paths["raw_flows"], args.labels or paths["scenario_labels"],
+            args.config, args.out_dir, note=args.note))
+    elif args.command == "verify-dataset":
+        from .freeze import verify_dataset
+
+        result = verify_dataset(args.dir)
+        _print_json(result)
+        if not result["ok"]:
+            raise SystemExit(1)
     elif args.command == "detection-delay":
         from .evaluation import detection_delays, read_annotations, read_jsonl_records
 

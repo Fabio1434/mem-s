@@ -70,3 +70,25 @@ def test_beacon_generator_is_bounded_and_lab_only():
 def test_unknown_scenario_lists_apt_slow(lab):
     net, _ = lab
     assert "apt_slow" in scenarios.run_scenario(net, "nope")
+
+
+def test_benign_mix_is_reproducible_labeled_benign_and_lab_only(lab, monkeypatch):
+    net, labels = lab
+    monkeypatch.setenv("GNN_SDN_BENIGN_GAP", "1")
+    assert "12 requests" in scenarios.run_scenario(net, "benign_mix")
+    rows = list(csv.DictReader(labels.open()))
+    assert [r["label"] for r in rows] == ["0", "0"] and {r["scenario"] for r in rows} == {"benign_mix"}
+    sends = [c for _, c in net.log if " send " in c]
+    assert len(sends) == 12 and all("10.0.0.2" in c for c in sends)
+
+    net2 = FakeNet()
+    scenarios.run_scenario(net2, "benign_mix")
+    assert [c for _, c in net2.log if " send " in c] == sends  # fixed seed -> same sizes
+
+
+def test_scenario_names_map_to_the_rules_that_can_detect_them():
+    from gnn_sdn_apt.attack_mapping import rules_expected_for
+
+    assert rules_expected_for("apt_stage2_c2_beacon") == {"SDN-C2-BEACON-001"}
+    assert "SDN-RECON-SLOW-001" in rules_expected_for("controlled_reconnaissance")
+    assert rules_expected_for("something_unknown") is None

@@ -32,7 +32,7 @@ Deux détecteurs complémentaires alimentent le même registre d'incidents : des
 | Pipeline flux → features → graphes → modèles, alertes, décisions | implémenté et testé (données synthétiques) |
 | SIEM léger : ingestion incrémentale, incidents, cycle de vie, tableau de bord | implémenté et testé |
 | Règles APT multi-étapes + mapping ATT&CK, scénario `apt_slow` | implémenté ; testé sur capture synthétique et faux réseau |
-| Outils d'évaluation : délai de détection, IC bootstrap par blocs, export Markdown | implémenté et testé |
+| Outils d'évaluation : délai de détection, IC bootstrap par blocs, export Markdown, évaluation des règles par rejeu, gel de jeu de données | implémenté et testé |
 | Intégration réelle Mininet / OVS / Ryu | **à valider** dans une VM Linux |
 | Métriques RF/GCN/GAT sur captures annotées réelles | **à produire** |
 | Mesure de la mitigation (latence, faux blocages) | **à mesurer** |
@@ -69,8 +69,9 @@ Dans la CLI Mininet :
     scenario lateral
     scenario exfil
     scenario apt_slow
+    scenario benign_mix
 
-`apt_slow` enchaîne quatre étapes lentes et annotées (découverte, balisage, mouvement latéral, exfiltration factice) en environ cinq minutes. Ces scénarios restent confinés aux hôtes privés 10.0.0.0/24. Les tentatives TCP sont bornées et n'exécutent pas d'exploits. Le transfert de données utilise des octets factices vers un récepteur dans la topologie.
+`benign_mix` génère du trafic normal irrégulier pour calibrer les faux positifs. `apt_slow` enchaîne quatre étapes lentes et annotées (découverte, balisage, mouvement latéral, exfiltration factice) en environ cinq minutes. Ces scénarios restent confinés aux hôtes privés 10.0.0.0/24. Les tentatives TCP sont bornées et n'exécutent pas d'exploits. Le transfert de données utilise des octets factices vers un récepteur dans la topologie.
 
 ## Smoke test hors Mininet
 
@@ -122,6 +123,14 @@ Pour GAT, remplacer `gcn` par `gat`. Pour la baseline, entraîner avec `gnn-sdn-
 
 Le modèle chargé en direct doit avoir été entraîné sur le même schéma de caractéristiques. Les alertes et décisions sont écrites dans les chemins définis dans `config/config.yaml`. Le score est une estimation apprise à partir des données d'entraînement, pas une preuve qu'une APT est présente. Les performances ne sont pas validées tant que le pipeline n'a pas été évalué sur des captures annotées et séparées chronologiquement.
 
+## Figer et évaluer une campagne de mesure
+
+    gnn-sdn-apt freeze-dataset --out-dir data/frozen/session_01 --note "benign + apt_slow"
+    gnn-sdn-apt verify-dataset --dir data/frozen/session_01
+    gnn-sdn-apt evaluate-rules --raw-input data/frozen/session_01/flow_stats.csv --labels data/frozen/session_01/scenario_labels.csv
+
+`evaluate-rules` rejoue la capture par tranches de temps : il rapporte, pour chaque étape annotée, la règle qui la détecte et le délai, ainsi que les faux positifs sur trafic bénin annoté. Procédure complète : [docs/14_collection_protocol.md](docs/14_collection_protocol.md).
+
 ## Importer un dataset public horodaté
 
 L'importeur générique convertit notamment des CSV de type CICFlowMeter/UNSW vers le schéma du projet. Les labels de catégorie d'attaque deviennent « normal vs attaque » et ne doivent pas être décrits comme des labels APT spécifiques.
@@ -165,6 +174,7 @@ Les alertes et décisions sont écrites dans data/processed/. En cas de blocage 
 - docs/11_siem_lightweight_design.md — conception du SIEM léger
 - docs/12_siem_module.md — ingestion et corrélation SIEM
 - docs/13_apt_rules_attack_mapping.md — règles APT, mapping ATT&CK, limites
+- docs/14_collection_protocol.md — collecte, gel du jeu de données, mesures, calibration
 
 ## Vérifications et tests
 

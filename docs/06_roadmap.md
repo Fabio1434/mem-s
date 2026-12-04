@@ -27,6 +27,7 @@
 - [x] Ajouter une ingestion CSV incrémentale avec curseur SQLite, reprise après redémarrage et détection de rotation/troncature
 - [x] Ajouter des règles APT multi-étapes (scan lent, beaconing, chaîne latérale, exfiltration, chaîne multi-tactiques) avec tags MITRE ATT&CK indicatifs
 - [x] Ajouter un scénario `apt_slow` et une capture synthétique multi-étapes
+- [x] Scénario `benign_mix` et commande `evaluate-rules` pour mesurer les faux positifs des règles
 - [ ] Calibrer les seuils des règles APT sur du trafic bénin réel et mesurer leurs faux positifs
 - [ ] Valider l'intégration de bout en bout dans Mininet/OVS/Ryu
 
@@ -64,6 +65,7 @@
 
 ## Phase 8 — Évaluation scientifique et rédaction
 - [x] Définir le protocole d'évaluation et le dictionnaire des données
+- [x] Outils pour figer les captures (SHA-256, versions, commit) et rejouer l'évaluation des règles
 - [ ] Figer les captures, annotations, versions et configurations expérimentales
 - [ ] Produire les métriques Random Forest, GCN et GAT
 - [ ] Produire les mesures de mitigation
