@@ -86,6 +86,16 @@ Cette commande génère une capture fictive et ses annotations, prépare les fea
 
 **Important :** les métriques de ce smoke test servent uniquement à vérifier le fonctionnement du logiciel. Elles ne représentent pas la performance du détecteur sur de vraies attaques ou des APT. Pour l'évaluation du mémoire, utiliser des données collectées et annotées dans le labo ou un dataset public adapté.
 
+## Démarrer tout le laboratoire en une commande
+
+Prérequis : `tmux`, l'environnement Ryu (`~/venvs/ryu39`) et l'environnement du projet (`.venv`).
+
+    scripts/lab.sh start                 # Ryu, puis Mininet, puis détection et tableau de bord
+    scripts/lab.sh status                # état de la session, des ports et de la capture
+    scripts/lab.sh stop                  # arrête tout proprement (fige tes données avant)
+
+Le script ouvre une session `tmux` avec un onglet par terminal (`A-ryu`, `B-mininet`, `C-commandes`, `D-live`, `E-dashboard`), lance Ryu en premier et ne démarre Mininet que lorsque Ryu écoute. Changer d'onglet : `Ctrl+B` puis `0` à `4` ; quitter sans rien arrêter : `Ctrl+B` puis `d`. Options : `--model baseline|gcn|gat`, `--no-live`, `--apt-gap SEC`, `--benign-gap SEC`, `--mitigation` (exige aussi `mitigation.enabled: true`).
+
 ## Règles APT multi-étapes (sans Mininet)
 
 Rejouer une campagne synthétique « low and slow » à travers la corrélation SIEM :
