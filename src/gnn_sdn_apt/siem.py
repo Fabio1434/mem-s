@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from .attack_mapping import attack_for_rule
 
@@ -120,7 +120,9 @@ class SQLiteSiemStore:
                     last_seen TEXT NOT NULL,
                     event_ids_json TEXT NOT NULL,
                     summary TEXT NOT NULL,
-                    attack_json TEXT NOT NULL DEFAULT ''
+                    attack_json TEXT NOT NULL DEFAULT '',
+                    evidence_json TEXT NOT NULL DEFAULT '',
+                    related_json TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status);
                 CREATE TABLE IF NOT EXISTS incident_history (
@@ -136,8 +138,9 @@ class SQLiteSiemStore:
             """)
             # Forward-compatible migration for databases created before ATT&CK tagging.
             columns = {row[1] for row in db.execute("PRAGMA table_info(incidents)")}
-            if "attack_json" not in columns:
-                db.execute("ALTER TABLE incidents ADD COLUMN attack_json TEXT NOT NULL DEFAULT ''")
+            for column in ("attack_json", "evidence_json", "related_json"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE incidents ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
 
     def _connect(self):
         db = sqlite3.connect(self.path)
@@ -202,21 +205,26 @@ class SQLiteSiemStore:
         record.setdefault("event_ids", [])
         attack = record.get("attack")
         attack_json = json.dumps(attack, ensure_ascii=False, sort_keys=True) if attack else ""
+        evidence = record.get("evidence")
+        evidence_json = json.dumps(evidence, ensure_ascii=False, sort_keys=True) if evidence else ""
+        related = record.get("related_hosts")
+        related_json = json.dumps(sorted(set(map(str, related)))) if related else ""
         with self._connect() as db:
             db.execute(
                 """INSERT INTO incidents
                 (incident_id,rule_id,host,status,severity,confidence,first_seen,last_seen,
-                 event_ids_json,summary,attack_json)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                 event_ids_json,summary,attack_json,evidence_json,related_json)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(incident_id) DO UPDATE SET
                   status=excluded.status, severity=excluded.severity,
                   confidence=excluded.confidence, last_seen=excluded.last_seen,
                   event_ids_json=excluded.event_ids_json, summary=excluded.summary,
-                  attack_json=excluded.attack_json""",
+                  attack_json=excluded.attack_json, evidence_json=excluded.evidence_json,
+                  related_json=excluded.related_json""",
                 (record["incident_id"], record["rule_id"], record["host"], record["status"],
                  record["severity"], float(record["confidence"]), record["first_seen"],
                  record["last_seen"], json.dumps(record["event_ids"]), record["summary"],
-                 attack_json),
+                 attack_json, evidence_json, related_json),
             )
         return record
 
@@ -229,6 +237,170 @@ class SQLiteSiemStore:
                 rows = db.execute("SELECT * FROM incidents ORDER BY last_seen DESC").fetchall()
         return [self._incident_row(row) for row in rows]
 
+
+    # ------------------------------------------------------------------ #
+    # Read-only query helpers for the dashboard (parameterised, whitelisted) #
+    # ------------------------------------------------------------------ #
+    _SORT_SQL: ClassVar[dict[str, str]] = {
+        "last_seen": "last_seen", "first_seen": "first_seen", "confidence": "confidence",
+        "host": "host", "status": "status",
+        "severity": ("CASE severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 "
+                     "WHEN 'medium' THEN 2 ELSE 1 END"),
+    }
+
+    @staticmethod
+    def _like(text: str) -> str:
+        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return f"%{escaped}%"
+
+    def query_incidents(
+        self, *, status: str | None = None, severity: str | None = None,
+        host: str | None = None, rule_id: str | None = None, attack: str | None = None,
+        text: str | None = None, since: str | None = None, sort: str = "last_seen",
+        order: str = "desc", limit: int = 50, offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Filtered, sorted, paginated incidents plus the total number of matches."""
+        if sort not in self._SORT_SQL:
+            raise ValueError(f"unsupported sort field: {sort}")
+        if order not in ("asc", "desc"):
+            raise ValueError("order must be asc or desc")
+        if limit < 1 or offset < 0:
+            raise ValueError("limit must be positive and offset non-negative")
+        clauses: list[str] = []
+        params: list[Any] = []
+        for column, value in (("status", status), ("severity", severity),
+                              ("host", host), ("rule_id", rule_id)):
+            if value:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        if attack:
+            clauses.append("attack_json LIKE ? ESCAPE '\\'")
+            params.append(self._like(attack))
+        if text:
+            clauses.append("(host LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' "
+                           "OR rule_id LIKE ? ESCAPE '\\')")
+            params.extend([self._like(text)] * 3)
+        if since:
+            clauses.append("last_seen >= ?")
+            params.append(since)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        order_sql = f"{self._SORT_SQL[sort]} {order.upper()}, last_seen DESC, incident_id"
+        with self._connect() as db:
+            total = db.execute(f"SELECT COUNT(*) FROM incidents{where}", params).fetchone()[0]
+            rows = db.execute(
+                f"SELECT * FROM incidents{where} ORDER BY {order_sql} LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
+        return [self._incident_row(row) for row in rows], int(total)
+
+    def get_incident(self, incident_id: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM incidents WHERE incident_id=?", (incident_id,)).fetchone()
+        return self._incident_row(row) if row else None
+
+    def query_events(
+        self, *, since: str | None = None, host: str | None = None, text: str | None = None,
+        limit: int = 100, offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Newest-first events with optional time, host and free-text filters."""
+        if limit < 1 or offset < 0:
+            raise ValueError("limit must be positive and offset non-negative")
+        clauses: list[str] = []
+        params: list[Any] = []
+        if since:
+            clauses.append("timestamp >= ?")
+            params.append(since)
+        if host:
+            clauses.append("(src_ip = ? OR dst_ip = ?)")
+            params.extend([host, host])
+        if text:
+            clauses.append("payload_json LIKE ? ESCAPE '\\'")
+            params.append(self._like(text))
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._connect() as db:
+            total = db.execute(f"SELECT COUNT(*) FROM events{where}", params).fetchone()[0]
+            rows = db.execute(
+                f"SELECT payload_json FROM events{where} ORDER BY timestamp DESC LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
+        return [json.loads(row["payload_json"]) for row in rows], int(total)
+
+    def events_by_ids(self, event_ids: Iterable[str], *, limit: int = 200) -> list[dict[str, Any]]:
+        """Events for the given ids (chronological), capped at ``limit``."""
+        ids = list(dict.fromkeys(map(str, event_ids)))[:limit]
+        found: list[dict[str, Any]] = []
+        with self._connect() as db:
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                marks = ",".join("?" * len(chunk))
+                found.extend(
+                    json.loads(row["payload_json"]) for row in db.execute(
+                        f"SELECT payload_json FROM events WHERE event_id IN ({marks})", chunk))
+        return sorted(found, key=lambda e: e.get("timestamp", ""))
+
+    def event_stats(self) -> dict[str, Any]:
+        with self._connect() as db:
+            row = db.execute("SELECT COUNT(*), MIN(timestamp), MAX(timestamp) FROM events").fetchone()
+        return {"total": int(row[0]), "first": row[1], "last": row[2]}
+
+    def time_counts(self, since: str | None, *, precision: int = 16) -> list[tuple[str, int]]:
+        """Event counts grouped by timestamp prefix (16 = minute, 19 = second)."""
+        if precision not in (16, 19):
+            raise ValueError("precision must be 16 (minute) or 19 (second)")
+        where, params = ("WHERE timestamp >= ?", [since]) if since else ("", [])
+        with self._connect() as db:
+            rows = db.execute(
+                f"SELECT substr(timestamp,1,{precision}) AS bucket, COUNT(*) FROM events "
+                f"{where} GROUP BY bucket ORDER BY bucket", params).fetchall()
+        return [(row[0], int(row[1])) for row in rows]
+
+    def top_by(self, column: str, since: str | None, *, limit: int = 10) -> list[tuple[str, int]]:
+        """Most frequent src_ip or dst_ip values in the window."""
+        if column not in ("src_ip", "dst_ip"):
+            raise ValueError("column must be src_ip or dst_ip")
+        clause = f"WHERE {column} IS NOT NULL" + (" AND timestamp >= ?" if since else "")
+        params: list[Any] = ([since] if since else []) + [limit]
+        with self._connect() as db:
+            rows = db.execute(
+                f"SELECT {column}, COUNT(*) AS n FROM events {clause} "
+                f"GROUP BY {column} ORDER BY n DESC, {column} LIMIT ?", params).fetchall()
+        return [(row[0], int(row[1])) for row in rows]
+
+    def host_activity(self, since: str | None) -> dict[str, dict[str, Any]]:
+        """Per-IP event counts (as source / destination), distinct peers and last activity."""
+        where, params = ("WHERE timestamp >= ?", [since]) if since else ("", [])
+        activity: dict[str, dict[str, Any]] = {}
+        with self._connect() as db:
+            sent = db.execute(
+                f"SELECT src_ip, COUNT(*), COUNT(DISTINCT dst_ip), MAX(timestamp) FROM events "
+                f"{where} {'AND' if where else 'WHERE'} src_ip IS NOT NULL GROUP BY src_ip",
+                params).fetchall()
+            received = db.execute(
+                f"SELECT dst_ip, COUNT(*), COUNT(DISTINCT src_ip), MAX(timestamp) FROM events "
+                f"{where} {'AND' if where else 'WHERE'} dst_ip IS NOT NULL GROUP BY dst_ip",
+                params).fetchall()
+        for ip, count, peers, last in sent:
+            item = activity.setdefault(ip, {"sent": 0, "received": 0, "peers_out": 0,
+                                            "peers_in": 0, "last_seen": None})
+            item.update(sent=int(count), peers_out=int(peers))
+            item["last_seen"] = max(filter(None, [item["last_seen"], last]), default=None)
+        for ip, count, peers, last in received:
+            item = activity.setdefault(ip, {"sent": 0, "received": 0, "peers_out": 0,
+                                            "peers_in": 0, "last_seen": None})
+            item.update(received=int(count), peers_in=int(peers))
+            item["last_seen"] = max(filter(None, [item["last_seen"], last]), default=None)
+        return activity
+
+    def recent_flow_events(self, since: str | None, *, limit: int = 20000) -> list[dict[str, Any]]:
+        """Newest events in the window with a source and a destination (for the graph)."""
+        clause = "WHERE src_ip IS NOT NULL AND dst_ip IS NOT NULL" + (
+            " AND timestamp >= ?" if since else "")
+        params: list[Any] = ([since] if since else []) + [limit]
+        with self._connect() as db:
+            rows = db.execute(
+                f"SELECT payload_json FROM events {clause} ORDER BY timestamp DESC LIMIT ?",
+                params).fetchall()
+        return [json.loads(row["payload_json"]) for row in rows]
 
     def transition_incident(
         self,
@@ -281,6 +453,10 @@ class SQLiteSiemStore:
         item["event_ids"] = json.loads(item.pop("event_ids_json"))
         attack_json = item.pop("attack_json", "") or ""
         item["attack"] = json.loads(attack_json) if attack_json else None
+        evidence_json = item.pop("evidence_json", "") or ""
+        item["evidence"] = json.loads(evidence_json) if evidence_json else {}
+        related_json = item.pop("related_json", "") or ""
+        item["related_hosts"] = json.loads(related_json) if related_json else []
         return item
 
     def list_incident_history(self, incident_id: str) -> list[dict[str, Any]]:

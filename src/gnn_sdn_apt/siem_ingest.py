@@ -136,6 +136,10 @@ def persist_model_findings(
                 f"{model_name.upper()} threat score {score:.3f} exceeded "
                 f"the configured threshold {threshold:.3f} for {source_ip}."
             ),
+            "evidence": {
+                "model": model_name, "score": round(score, 4), "threshold": round(float(threshold), 4),
+                "window_seconds": window_seconds, "window_start": observed_at,
+            },
         })
         persisted += 1
     return persisted

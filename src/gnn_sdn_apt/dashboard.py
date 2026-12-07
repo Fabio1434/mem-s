@@ -7,22 +7,77 @@ import html
 import ipaddress
 import json
 import os
+import re
+import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from . import dashboard_data as data
 from .config import load_config
+from .dashboard_ui import APP_CSS, APP_JS, INDEX_HTML
 from .evaluation import summarize_mitigation_events
-from .siem import SQLiteSiemStore
+from .siem import SQLiteSiemStore, _utc_timestamp
 
 
-def _limit(query: str, default: int = 50) -> int:
+class BadRequest(ValueError):
+    """Invalid query parameter (reported to the client as HTTP 400)."""
+
+
+CSP_UI = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+          "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+CSP_API = "default-src 'none'; frame-ancestors 'none'"
+CSP_LITE = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+RULE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+INCIDENT_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+MAX_TEXT = 64
+
+
+def _limit(query: str, default: int = 50, maximum: int = 200) -> int:
     try:
         value = int(parse_qs(query).get("limit", [str(default)])[0])
     except (TypeError, ValueError):
         return default
-    return max(1, min(value, 200))
+    return max(1, min(value, maximum))
+
+
+class _Params:
+    """Validated view of a query string: unknown or malformed values raise BadRequest."""
+
+    def __init__(self, query: str) -> None:
+        self._values = parse_qs(query, keep_blank_values=False)
+
+    def text(self, name: str, *, pattern: re.Pattern[str] | None = None, maximum: int = MAX_TEXT) -> str | None:
+        value = self._values.get(name, [None])[0]
+        if value is None:
+            return None
+        if len(value) > maximum or (pattern is not None and not pattern.match(value)):
+            raise BadRequest(f"invalid value for '{name}'")
+        return value
+
+    def choice(self, name: str, allowed: tuple[str, ...]) -> str | None:
+        value = self.text(name, maximum=32)
+        if value is not None and value not in allowed:
+            raise BadRequest(f"'{name}' must be one of: {', '.join(allowed)}")
+        return value
+
+    def integer(self, name: str, default: int, low: int, high: int) -> int:
+        raw = self._values.get(name, [None])[0]
+        if raw is None:
+            return default
+        try:
+            value = int(raw)
+        except ValueError:
+            raise BadRequest(f"'{name}' must be an integer") from None
+        if not low <= value <= high:
+            raise BadRequest(f"'{name}' must be between {low} and {high}")
+        return value
+
+    def window(self, default: int) -> int:
+        raw = self._values.get("window", [None])[0]
+        return default if raw is None else data.resolve_window(raw, default)
 
 
 TOKEN_ENV = "GNN_SDN_DASHBOARD_TOKEN"
@@ -153,6 +208,7 @@ def create_handler(
     mitigation_path: str | None = None,
     *,
     write_token: str | None = None,
+    alerts_path: str | None = None,
 ):
     """Build the request handler.
 
@@ -163,41 +219,136 @@ def create_handler(
         raise ValueError(f"write token must be at least {MIN_TOKEN_LENGTH} characters")
 
     class DashboardHandler(BaseHTTPRequestHandler):
-        def _send(self, status: int, body: bytes, content_type: str) -> None:
+        def _send(self, status: int, body: bytes, content_type: str, *, csp: str = CSP_API,
+                  extra: dict[str, str] | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", csp)
+            for key, value in (extra or {}).items():
+                self.send_header(key, value)
             self.end_headers()
             self.wfile.write(body)
 
+        def _ok(self, payload: Any, *, total: int | None = None) -> None:
+            extra = {"X-Total-Count": str(total)} if total is not None else None
+            self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                       "application/json; charset=utf-8", extra=extra)
+
         def do_GET(self):
             parsed = urlparse(self.path)
+            try:
+                self._route(parsed.path, _Params(parsed.query), parsed.query)
+            except BadRequest as exc:
+                self._json(400, {"error": "bad_request", "detail": str(exc)})
+            except ValueError as exc:
+                self._json(400, {"error": "bad_request", "detail": str(exc)})
+            except (sqlite3.Error, OSError):
+                self._json(500, {"error": "storage_error"})
+
+        def _route(self, path: str, params: _Params, query: str) -> None:
+            if path == "/":
+                return self._send(200, INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8", csp=CSP_UI)
+            if path == "/static/app.css":
+                return self._send(200, APP_CSS.encode("utf-8"), "text/css; charset=utf-8", csp=CSP_UI)
+            if path == "/static/app.js":
+                return self._send(200, APP_JS.encode("utf-8"), "text/javascript; charset=utf-8", csp=CSP_UI)
             store = SQLiteSiemStore(database_path)
-            limit = _limit(parsed.query)
-            if parsed.path == "/":
+            if path == "/lite":
                 view = load_mitigation_view(mitigation_path)
-                body = render_dashboard_html(store, limit=limit, mitigation=view).encode("utf-8")
-                self._send(200, body, "text/html; charset=utf-8")
-            elif parsed.path == "/api/incidents":
-                body = json.dumps(store.list_incidents()[:limit], ensure_ascii=False).encode("utf-8")
-                self._send(200, body, "application/json; charset=utf-8")
-            elif parsed.path == "/api/events":
-                body = json.dumps(store.list_events(limit=limit), ensure_ascii=False).encode("utf-8")
-                self._send(200, body, "application/json; charset=utf-8")
-            elif parsed.path == "/api/mitigation":
-                view = load_mitigation_view(mitigation_path, limit=limit)
-                body = json.dumps(view or {"summary": None, "recent": []}, ensure_ascii=False).encode("utf-8")
-                self._send(200, body, "application/json; charset=utf-8")
-            elif parsed.path.startswith("/api/incidents/") and parsed.path.endswith("/history"):
-                incident_id = unquote(parsed.path[len("/api/incidents/"):-len("/history")].strip("/"))
-                body = json.dumps(
-                    store.list_incident_history(incident_id), ensure_ascii=False
-                ).encode("utf-8")
-                self._send(200, body, "application/json; charset=utf-8")
-            else:
-                self._send(404, b'{"error":"not_found"}', "application/json; charset=utf-8")
+                body = render_dashboard_html(store, limit=_limit(query), mitigation=view)
+                return self._send(200, body.encode("utf-8"), "text/html; charset=utf-8", csp=CSP_LITE)
+            if path == "/api/health":
+                return self._ok(self._health(store))
+            if path == "/api/overview":
+                return self._ok(data.overview(
+                    store, params.window(3600), alerts_path=alerts_path,
+                    mitigation=load_mitigation_view(mitigation_path)))
+            if path == "/api/timeline":
+                bucket = params.integer("bucket", 0, 0, 86400)
+                return self._ok(data.timeline(store, params.window(3600), bucket=bucket or None))
+            if path == "/api/hosts":
+                return self._ok(data.host_table(store, params.window(3600)))
+            if path == "/api/graph":
+                return self._ok(data.network_graph(store, params.window(3600)))
+            if path == "/api/attack":
+                return self._ok(data.attack_matrix(store, include_closed=params.text("closed") == "1"))
+            if path == "/api/alerts":
+                return self._ok(data.load_alerts(alerts_path, limit=_limit(query, 100, 500)))
+            if path == "/api/mitigation":
+                view = load_mitigation_view(mitigation_path, limit=_limit(query))
+                return self._ok(view or {"summary": None, "recent": []})
+            if path == "/api/incidents":
+                return self._incidents(store, params, query)
+            if path == "/api/events":
+                return self._events(store, params, query)
+            if path.startswith("/api/incidents/"):
+                rest = unquote(path[len("/api/incidents/"):]).strip("/")
+                if rest.endswith("/history"):
+                    incident_id = rest[: -len("/history")]
+                    if INCIDENT_ID.match(incident_id):
+                        return self._ok(store.list_incident_history(incident_id))
+                elif INCIDENT_ID.match(rest):
+                    detail = data.incident_detail(store, rest)
+                    if detail is not None:
+                        return self._ok(detail)
+            self._json(404, {"error": "not_found"})
+
+        def _health(self, store: SQLiteSiemStore) -> dict[str, Any]:
+            stats = store.event_stats()
+            incidents = store.list_incidents()
+            try:
+                version = metadata.version("gnn-sdn-apt")
+            except metadata.PackageNotFoundError:
+                version = "dev"
+            return {
+                "status": "ok", "version": version, "write_enabled": write_token is not None,
+                "events_total": stats["total"], "first_event": stats["first"], "last_event": stats["last"],
+                "incidents_total": len(incidents),
+                "incidents_active": sum(1 for item in incidents if data.is_active(item)),
+                "reference_time": _utc_timestamp(data.reference_epoch(store)),
+                "alerts_available": bool(alerts_path and Path(alerts_path).is_file()),
+                "mitigation_available": bool(mitigation_path and Path(mitigation_path).is_file()),
+            }
+
+        def _incidents(self, store: SQLiteSiemStore, params: _Params, query: str) -> None:
+            export = params.choice("format", ("json", "csv")) == "csv"
+            window = params.window(0)
+            reference = data.reference_epoch(store) if window else 0.0
+            rows, total = store.query_incidents(
+                status=params.choice("status", data.STATUSES),
+                severity=params.choice("severity", data.SEVERITIES),
+                host=params.text("host", pattern=data.IP_LIKE),
+                rule_id=params.text("rule", pattern=RULE_ID),
+                attack=params.text("attack", pattern=data.ATTACK_ID),
+                text=params.text("q"),
+                since=data.since_iso(reference, window) if window else None,
+                sort=params.choice("sort", tuple(SQLiteSiemStore._SORT_SQL)) or "last_seen",
+                order=params.choice("order", ("asc", "desc")) or "desc",
+                limit=_limit(query, 50, 1000 if export else 200),
+                offset=params.integer("offset", 0, 0, 1_000_000),
+            )
+            if export:
+                body = data.incidents_to_csv(rows).encode("utf-8")
+                return self._send(200, body, "text/csv; charset=utf-8", extra={
+                    "Content-Disposition": 'attachment; filename="incidents.csv"',
+                    "X-Total-Count": str(total)})
+            self._ok(rows, total=total)
+
+        def _events(self, store: SQLiteSiemStore, params: _Params, query: str) -> None:
+            window = params.window(0)
+            reference = data.reference_epoch(store) if window else 0.0
+            rows, total = store.query_events(
+                since=data.since_iso(reference, window) if window else None,
+                host=params.text("host", pattern=data.IP_LIKE),
+                text=params.text("q"),
+                limit=_limit(query, 50, 200),
+                offset=params.integer("offset", 0, 0, 1_000_000),
+            )
+            self._ok(rows, total=total)
 
         def _json(self, status: int, payload: dict[str, Any]) -> None:
             self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -267,8 +418,10 @@ def main() -> None:
         if not _is_loopback(args.host):
             parser.error("--enable-status-api is only allowed on a loopback --host (no TLS here)")
     mitigation_path = config["paths"].get("mitigation_events")
+    alerts_path = config["paths"].get("alerts")
     server = ThreadingHTTPServer(
-        (args.host, args.port), create_handler(database_path, mitigation_path, write_token=write_token))
+        (args.host, args.port),
+        create_handler(database_path, mitigation_path, write_token=write_token, alerts_path=alerts_path))
     mode = "status API enabled" if write_token else "read-only"
     print(f"SIEM dashboard ({mode}): http://{args.host}:{args.port}")
     try:

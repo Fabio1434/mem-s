@@ -185,6 +185,7 @@ Les alertes et décisions sont écrites dans data/processed/. En cas de blocage 
 - docs/12_siem_module.md — ingestion et corrélation SIEM
 - docs/13_apt_rules_attack_mapping.md — règles APT, mapping ATT&CK, limites
 - docs/14_collection_protocol.md — collecte, gel du jeu de données, mesures, calibration
+- docs/15_dashboard.md — tableau de bord SIEM : pages, API, sécurité, limites
 
 ## Vérifications et tests
 
@@ -220,7 +221,7 @@ Le service `gnn-sdn-apt-live` ingère également les lignes Ryu de `flow_stats.c
 
     gnn-sdn-apt-dashboard --host 127.0.0.1 --port 8080
 
-Ouvrir ensuite `http://127.0.0.1:8080` : incidents (avec tactique/technique ATT&CK), latences de mitigation et événements récents. Le changement de statut d'un incident est possible via une API authentifiée, désactivée par défaut :
+Ouvrir ensuite `http://127.0.0.1:8080`. Le tableau de bord est une application web locale sans dépendance externe : vue d'ensemble (indicateurs, activité, sévérités), incidents filtrables avec export CSV et page de détail (preuves, chronologie, ATT&CK), hôtes avec graphe des communications et score de risque, matrice MITRE ATT&CK, alertes des modèles, événements et mitigation. Détails, définitions, API et limites : [docs/15_dashboard.md](docs/15_dashboard.md). Le changement de statut d'un incident est possible via une API authentifiée, désactivée par défaut :
 
     export GNN_SDN_DASHBOARD_TOKEN="<au moins 16 caractères>"
     gnn-sdn-apt-dashboard --host 127.0.0.1 --enable-status-api

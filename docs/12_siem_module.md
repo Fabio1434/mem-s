@@ -73,3 +73,7 @@ pytest -q
 ```
 
 Les tests d'ingestion et du tableau de bord utilisent des données synthétiques. Ils vérifient le rendu HTML échappé et les interfaces de stockage. Ils ne remplacent pas un test de bout en bout avec Mininet, Open vSwitch et Ryu réellement exécutés.
+
+## Tableau de bord
+
+L'interface complète (pages, indicateurs, API, sécurité) est décrite dans [docs/15](15_dashboard.md). Les incidents conservent désormais leurs **preuves** (`evidence`) et leurs **hôtes liés** (colonnes ajoutées automatiquement aux anciennes bases).

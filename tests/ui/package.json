@@ -1,0 +1,7 @@
+{
+  "name": "gnn-sdn-apt-dashboard-ui-tests",
+  "private": true,
+  "description": "Browser-simulation (jsdom) tests of the SIEM dashboard. Optional: needs Node 18+.",
+  "scripts": { "test": "node ui.test.js" },
+  "devDependencies": { "jsdom": "^26.0.0" }
+}
