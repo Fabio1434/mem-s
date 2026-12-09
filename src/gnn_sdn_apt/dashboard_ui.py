@@ -131,6 +131,9 @@ pre.json{margin:0;background:var(--panel2);border:1px solid var(--line);border-r
 .tech.sev-critical{border-left-color:var(--critical)}.tech.sev-high{border-left-color:var(--high)}.tech.sev-medium{border-left-color:var(--medium)}.tech.sev-low{border-left-color:var(--low)}
 .mcol .none{color:var(--muted);font-size:12px;border:1px dashed var(--line);border-radius:8px;padding:8px;text-align:center}
 .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.event-feed{display:grid;gap:8px}
+.event-feed .t td:first-child{white-space:nowrap;color:var(--muted)}
+.event-feed .t td:nth-child(2),.event-feed .t td:nth-child(3){white-space:nowrap}
 .sr{position:absolute;left:-9999px}
 """
 
@@ -399,8 +402,11 @@ APP_JS = r"""
 
   /* ---------- pages ---------- */
   function pageOverview() {
-    return api('/api/overview', {window: state.window}).then(function (res) {
-      var o = res.data, k = o.kpis;
+    return Promise.all([
+      api('/api/overview', {window: state.window}),
+      api('/api/events', {window: state.window, limit: 8})
+    ]).then(function (rs) {
+      var o = rs[0].data, recentEvents = rs[1].data, k = o.kpis;
       var rules = hbars(o.top_rules, function (x) { return x.rule_id; }, function (x) { return x.count; },
         function (x) { go('/incidents', {rule: x.rule_id}); });
       var tact = hbars(o.tactics, function (x) { return x.tactic_id + ' ' + x.tactic; }, function (x) { return x.count; },
@@ -424,7 +430,11 @@ APP_JS = r"""
           kpi('Blocages SDN', num(k.mitigations), '', '#/mitigation')),
         h('div', {class: 'grid2'}, card('Activité réseau et incidents', areaChart(o.timeline)), card('Incidents actifs par sévérité', donut(o.severity))),
         h('div', {class: 'grid3'}, card('Règles les plus déclenchées', rules), card('Tactiques ATT&CK', tact), card('Sources les plus actives', sources)),
-        card('Derniers incidents', incidentTable(o.recent_incidents, {emptyText: 'Aucun incident dans cette fenêtre.'})));
+        h('div', {class: 'grid2'},
+          card('Derniers incidents', incidentTable(o.recent_incidents, {emptyText: 'Aucun incident dans cette fenêtre.'})),
+          card('Flux réseau récent', h('div', {class: 'event-feed'},
+            eventsTable(recentEvents, 'Aucun événement dans cette fenêtre.'),
+            h('a', {href: '#/events', text: 'Ouvrir tous les événements →'}))));
     });
   }
 
@@ -623,7 +633,15 @@ APP_JS = r"""
     var top = h('header', {class: 'top'}, h('h1', {text: 'Supervision SDN · SIEM'}),
       h('div', {class: 'status', role: 'status'}, h('span', {class: 'dot ' + (state.down ? 'down' : 'live')}),
         h('span', {id: 'ref', text: state.down ? 'Serveur injoignable' : ('Données jusqu\'à ' + (state.health ? when(state.health.reference_time) : '–'))})),
-      search, sel, auto);
+      search, sel,
+      h('button', {class: 'btn ghost', type: 'button', onclick: function (e) {
+        var button = e.currentTarget;
+        button.disabled = true;
+        button.textContent = 'Actualisation…';
+        render(false).then(function () {
+          if (button.isConnected) { button.disabled = false; button.textContent = 'Actualiser'; }
+        });
+      }, text: 'Actualiser'}), auto);
     var side = h('aside', {class: 'side'}, h('div', {class: 'brand'}, h('div', {class: 'logo'}, icon('M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z')), h('div', {}, 'GNN-SDN-APT', h('small', {text: 'SIEM · laboratoire isolé'}))), nav,
       h('div', {class: 'side-foot', text: (state.health ? 'v' + state.health.version + ' · ' : '') + (state.health && state.health.write_enabled ? 'statuts modifiables' : 'lecture seule')}));
     app.replaceChildren(h('div', {class: 'layout'}, side, h('main', {class: 'main'}, top, h('div', {id: 'view'}, h('p', {class: 'boot', text: 'Chargement…'})))));
@@ -674,3 +692,4 @@ APP_JS = r"""
   render(true).then(schedule);
 })();
 """
+
