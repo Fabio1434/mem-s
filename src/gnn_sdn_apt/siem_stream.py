@@ -119,35 +119,42 @@ def ingest_ryu_csv_incremental(
 
     events_read = 0
     current_line = 2 if offset == 0 else next_line
-    for row in reader:
-        line_number = current_line
-        current_line += 1
-        if not row.get("ip_src") or not row.get("ip_dst") or not row.get("timestamp"):
-            continue
-        identity = json.dumps(
-            {"signature": signature, "line": line_number, "row": row},
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        event_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-        store.add_event({
-            "event_id": event_id,
-            "timestamp": float(row["timestamp"]),
-            "source_component": "ryu_openflow",
-            "event_type": "flow_stats",
-            "src_ip": row["ip_src"],
-            "dst_ip": row["ip_dst"],
-            "src_port": row.get("src_port"),
-            "dst_port": row.get("dst_port"),
-            "protocol": row.get("ip_proto"),
-            "datapath_id": row.get("datapath_id"),
-            "label": row.get("label", -1),
-            "payload": {
-                key: row.get(key)
-                for key in ("in_port", "packet_count", "byte_count", "duration_sec")
-            },
-        })
-        events_read += 1
+
+    def iter_new_events():
+        nonlocal current_line, events_read
+        for row in reader:
+            line_number = current_line
+            current_line += 1
+            if not row.get("ip_src") or not row.get("ip_dst") or not row.get("timestamp"):
+                continue
+            identity = json.dumps(
+                {"signature": signature, "line": line_number, "row": row},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            event_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+            events_read += 1
+            yield {
+                "event_id": event_id,
+                "timestamp": float(row["timestamp"]),
+                "source_component": "ryu_openflow",
+                "event_type": "flow_stats",
+                "src_ip": row["ip_src"],
+                "dst_ip": row["ip_dst"],
+                "src_port": row.get("src_port"),
+                "dst_port": row.get("dst_port"),
+                "protocol": row.get("ip_proto"),
+                "datapath_id": row.get("datapath_id"),
+                "label": row.get("label", -1),
+                "payload": {
+                    key: row.get(key)
+                    for key in ("in_port", "packet_count", "byte_count", "duration_sec")
+                },
+            }
+
+    # One SQLite connection and batched commits replace one connection/commit
+    # per row. If interrupted, the cursor is not advanced and replay is safe.
+    store.add_events(iter_new_events(), batch_size=10000)
 
     # Commit the cursor only after all complete rows have been persisted.
     # A crash before this point replays rows safely through stable event IDs.
@@ -170,19 +177,16 @@ def ingest_ryu_csv_incremental(
             (source_key, signature, header_hash, new_offset, current_line, checkpoint_hash),
         )
 
-    all_recent = store.list_events(limit=10000)
-    if all_recent:
-        newest = max(
-            datetime.fromisoformat(item["timestamp"].replace("Z", "+00:00")).timestamp()
-            for item in all_recent
-        )
-        recent = [
-            item for item in all_recent
-            if datetime.fromisoformat(item["timestamp"].replace("Z", "+00:00")).timestamp()
-            >= newest - window_seconds
-        ]
-    else:
-        recent = []
+    event_stats = store.event_stats()
+    last_timestamp = event_stats.get("last")
+    newest = (
+        datetime.fromisoformat(last_timestamp.replace("Z", "+00:00")).timestamp()
+        if last_timestamp else None
+    )
+    recent = (
+        store.list_events_since(newest - window_seconds, limit=50000)
+        if newest is not None else []
+    )
     findings = correlate_events(
         recent,
         window_seconds=window_seconds,
@@ -196,7 +200,7 @@ def ingest_ryu_csv_incremental(
         store.upsert_incident(finding)
 
     apt_findings = 0
-    if apt_rules and bool(apt_rules.get("enabled", True)) and all_recent:
+    if apt_rules and bool(apt_rules.get("enabled", True)) and newest is not None:
         history = float(apt_rules.get("history_window_seconds", 3600))
         rule_config = AptRuleConfig.from_mapping({
             "fanout_window_seconds": window_seconds,
@@ -205,7 +209,7 @@ def ingest_ryu_csv_incremental(
                if k not in ("enabled", "history_window_seconds")},
         })
         # History is measured from the newest observation so replayed captures work.
-        long_window = store.list_events_since(newest - history)
+        long_window = store.list_events_since(newest - history, limit=50000)
         multi_stage = [
             f for f in correlate_apt_patterns(long_window, rule_config)
             if f["rule_id"] != "SDN-RECON-FANOUT-001"  # already persisted above
