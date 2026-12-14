@@ -1,10 +1,8 @@
 """Build temporal directed communication graphs from engineered flow records."""
 from __future__ import annotations
 
-from collections import defaultdict
 from typing import Any
 
-import networkx as nx
 import pandas as pd
 
 from ..schema import FLOW_FEATURE_COLUMNS, NODE_FEATURE_NAMES
@@ -12,19 +10,11 @@ from ..schema import FLOW_FEATURE_COLUMNS, NODE_FEATURE_NAMES
 EDGE_FEATURES = ["packets_delta", "bytes_delta", "packet_rate", "byte_rate", "duration_sec"]
 
 
-def _safe_number(value: Any, default: float = 0.0) -> float:
-    try:
-        number = float(value)
-        return number if pd.notna(number) else default
-    except (TypeError, ValueError):
-        return default
-
-
 def build_graph_snapshots(
     flows: pd.DataFrame,
     window_seconds: int = 10,
 ) -> list[dict[str, Any]]:
-    """Build one directed graph per time window with one-window temporal features.
+    """Build directed graph snapshots using vectorized per-window aggregation.
 
     Nodes are IP endpoints. A node label describes the observed source host:
     1 if its outgoing flow is annotated suspicious, 0 if normal, and -1 if
@@ -39,9 +29,15 @@ def build_graph_snapshots(
     for required in ["timestamp", "ip_src", "ip_dst", "label", *FLOW_FEATURE_COLUMNS]:
         if required not in data.columns:
             data[required] = -1 if required == "label" else 0
+    if "dst_port_num" not in data.columns:
+        data["dst_port_num"] = -1
 
     data["timestamp"] = pd.to_numeric(data["timestamp"], errors="coerce")
-    data = data.dropna(subset=["timestamp"])
+    data["label"] = pd.to_numeric(data["label"], errors="coerce").fillna(-1).astype(int)
+    for column in [*FLOW_FEATURE_COLUMNS, "dst_port_num"]:
+        data[column] = pd.to_numeric(data[column], errors="coerce").fillna(0)
+
+    data = data.dropna(subset=["timestamp"]).copy()
     data["src_ip"] = data["ip_src"].fillna("").astype(str)
     data["dst_ip"] = data["ip_dst"].fillna("").astype(str)
     data = data[
@@ -67,79 +63,98 @@ def build_graph_snapshots(
             previous_destinations = {}
             previous_streak = {}
 
-        graph = nx.DiGraph()
-        node_labels: dict[str, list[int]] = defaultdict(list)
-        edge_records: dict[tuple[str, str], list[dict[str, float]]] = defaultdict(list)
+        # One aggregation per direction replaces repeated DataFrame filtering
+        # and Python dictionary creation for every row and every node.
+        outgoing = group.groupby("src_ip", sort=True).agg(
+            out_flows=("dst_ip", "size"),
+            unique_destinations=("dst_ip", "nunique"),
+            packets_out=("packets_delta", "sum"),
+            bytes_out=("bytes_delta", "sum"),
+            packet_rate_out_mean=("packet_rate", "mean"),
+            byte_rate_out_mean=("byte_rate", "mean"),
+            duration_out_mean=("duration_sec", "mean"),
+        )
+        incoming = group.groupby("dst_ip", sort=True).agg(
+            in_flows=("src_ip", "size"),
+            unique_sources=("src_ip", "nunique"),
+            packets_in=("packets_delta", "sum"),
+            bytes_in=("bytes_delta", "sum"),
+        )
+        destinations_by_node = group.groupby("src_ip", sort=True)["dst_ip"].agg(
+            lambda values: set(values)
+        )
+        valid_ports = group[group["dst_port_num"] >= 0]
+        ports_by_node = (
+            valid_ports.groupby("src_ip")["dst_port_num"].nunique()
+            if not valid_ports.empty else pd.Series(dtype=float)
+        )
 
-        for row in group.to_dict(orient="records"):
-            src, dst = row["src_ip"], row["dst_ip"]
-            label = int(_safe_number(row.get("label", -1), -1))
-            if label in (0, 1):
-                node_labels[src].append(label)
-            graph.add_node(src)
-            graph.add_node(dst)
-            edge_records[(src, dst)].append(
-                {feature: _safe_number(row.get(feature, 0)) for feature in EDGE_FEATURES}
-            )
+        known_node_labels = group[group["label"].isin((0, 1))].groupby("src_ip")["label"].agg(
+            ["max", "size"]
+        )
+        known_edge_labels = group[group["label"].isin((0, 1))].groupby(
+            ["src_ip", "dst_ip"]
+        )["label"].max()
 
-        for (src, dst), records in edge_records.items():
-            graph.add_edge(src, dst, records=records)
+        edge_aggregates = group.groupby(["src_ip", "dst_ip"], sort=True).agg(
+            packets_delta=("packets_delta", "mean"),
+            bytes_delta=("bytes_delta", "mean"),
+            packet_rate=("packet_rate", "mean"),
+            byte_rate=("byte_rate", "mean"),
+            duration_sec=("duration_sec", "mean"),
+            observations=("src_ip", "size"),
+        )
 
+        nodes = sorted(set(outgoing.index.astype(str)) | set(incoming.index.astype(str)))
         node_rows: list[dict[str, Any]] = []
         current_out_flows: dict[str, float] = {}
         current_destinations: dict[str, set[str]] = {}
         current_streak: dict[str, int] = {}
 
-        for node in sorted(graph.nodes):
-            outgoing = [
-                record
-                for neighbor in graph.successors(node)
-                for record in graph[node][neighbor]["records"]
-            ]
-            incoming = [
-                record
-                for neighbor in graph.predecessors(node)
-                for record in graph[neighbor][node]["records"]
-            ]
-            outgoing_rows = group[group["src_ip"] == node]
-            incoming_rows = group[group["dst_ip"] == node]
-
-            destinations = set(outgoing_rows["dst_ip"].astype(str).tolist())
-            dst_ports = {
-                int(_safe_number(value, -1))
-                for value in outgoing_rows.get("dst_port_num", pd.Series(dtype=float)).tolist()
-                if int(_safe_number(value, -1)) >= 0
-            }
-            out_count = float(len(outgoing))
+        for node in nodes:
+            out_row = outgoing.loc[node] if node in outgoing.index else None
+            in_row = incoming.loc[node] if node in incoming.index else None
+            out_count = float(out_row["out_flows"]) if out_row is not None else 0.0
+            in_count = float(in_row["in_flows"]) if in_row is not None else 0.0
+            destinations = destinations_by_node.get(node, set())
+            destination_count = (
+                float(out_row["unique_destinations"]) if out_row is not None else 0.0
+            )
+            source_count = float(in_row["unique_sources"]) if in_row is not None else 0.0
+            dst_port_count = float(ports_by_node.get(node, 0))
             previous_count = previous_out_flows.get(node, 0.0)
             previous_targets = previous_destinations.get(node, set())
             streak = previous_streak.get(node, 0) + 1 if out_count > 0 else 0
 
+            node_label = -1
+            label_count = 0
+            if node in known_node_labels.index:
+                node_label = int(known_node_labels.loc[node, "max"])
+                label_count = int(known_node_labels.loc[node, "size"])
+
             feature_values = [
                 out_count,
-                float(len(incoming)),
-                float(outgoing_rows["dst_ip"].nunique()),
-                float(incoming_rows["src_ip"].nunique()),
-                float(len(dst_ports)),
-                sum(item["packets_delta"] for item in outgoing),
-                sum(item["packets_delta"] for item in incoming),
-                sum(item["bytes_delta"] for item in outgoing),
-                sum(item["bytes_delta"] for item in incoming),
-                _mean([item["packet_rate"] for item in outgoing]),
-                _mean([item["byte_rate"] for item in outgoing]),
-                _mean([item["duration_sec"] for item in outgoing]),
+                in_count,
+                destination_count,
+                source_count,
+                dst_port_count,
+                float(out_row["packets_out"]) if out_row is not None else 0.0,
+                float(in_row["packets_in"]) if in_row is not None else 0.0,
+                float(out_row["bytes_out"]) if out_row is not None else 0.0,
+                float(in_row["bytes_in"]) if in_row is not None else 0.0,
+                float(out_row["packet_rate_out_mean"]) if out_row is not None else 0.0,
+                float(out_row["byte_rate_out_mean"]) if out_row is not None else 0.0,
+                float(out_row["duration_out_mean"]) if out_row is not None else 0.0,
                 1.0 if previous_count > 0 else 0.0,
                 out_count - previous_count,
                 float(len(destinations - previous_targets)),
                 float(streak),
             ]
-            labels = node_labels.get(node, [])
-            node_label = max(labels) if labels else -1
             node_rows.append({
                 "id": node,
                 "features": feature_values,
                 "label": node_label,
-                "label_count": len(labels),
+                "label_count": label_count,
             })
 
             current_out_flows[node] = out_count
@@ -147,23 +162,14 @@ def build_graph_snapshots(
             current_streak[node] = streak
 
         edge_rows: list[dict[str, Any]] = []
-        for (src, dst), records in sorted(edge_records.items()):
-            edge_label_values = group[
-                (group["src_ip"] == src) & (group["dst_ip"] == dst)
-            ]["label"].tolist()
-            known_labels = [
-                int(_safe_number(value, -1))
-                for value in edge_label_values
-                if int(_safe_number(value, -1)) in (0, 1)
-            ]
+        for (src, dst), row in edge_aggregates.iterrows():
+            label = int(known_edge_labels.loc[(src, dst)]) if (src, dst) in known_edge_labels.index else -1
             edge_rows.append({
-                "source": src,
-                "target": dst,
-                "features": [
-                    _mean([item[name] for item in records]) for name in EDGE_FEATURES
-                ],
-                "label": max(known_labels) if known_labels else -1,
-                "observations": len(records),
+                "source": str(src),
+                "target": str(dst),
+                "features": [float(row[name]) for name in EDGE_FEATURES],
+                "label": label,
+                "observations": int(row["observations"]),
             })
 
         snapshots.append({
@@ -180,7 +186,3 @@ def build_graph_snapshots(
         previous_window_id = window_id
 
     return snapshots
-
-
-def _mean(values: list[float]) -> float:
-    return sum(values) / len(values) if values else 0.0
