@@ -148,7 +148,7 @@ def ingest_ryu_csv_incremental(
                 "label": row.get("label", -1),
                 "payload": {
                     key: row.get(key)
-                    for key in ("in_port", "packet_count", "byte_count", "duration_sec")
+                    for key in ("in_port", "eth_src", "eth_dst", "packet_count", "byte_count", "duration_sec")
                 },
             }
 
