@@ -34,8 +34,12 @@ def build_graph_snapshots(
 
     data["timestamp"] = pd.to_numeric(data["timestamp"], errors="coerce")
     data["label"] = pd.to_numeric(data["label"], errors="coerce").fillna(-1).astype(int)
-    for column in [*FLOW_FEATURE_COLUMNS, "dst_port_num"]:
-        data[column] = pd.to_numeric(data[column], errors="coerce").fillna(0)
+    for column in FLOW_FEATURE_COLUMNS:
+        if column != "dst_port_num":
+            data[column] = pd.to_numeric(data[column], errors="coerce").fillna(0)
+    data["dst_port_num"] = pd.to_numeric(
+        data["dst_port_num"], errors="coerce"
+    ).fillna(-1)
 
     data = data.dropna(subset=["timestamp"]).copy()
     data["src_ip"] = data["ip_src"].fillna("").astype(str)
