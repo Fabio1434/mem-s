@@ -143,9 +143,67 @@ class SQLiteSiemStore:
                     db.execute(f"ALTER TABLE incidents ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
 
     def _connect(self):
-        db = sqlite3.connect(self.path)
+        # A longer busy timeout prevents transient reader/writer collisions from
+        # failing immediately while a bounded ingestion batch is committing.
+        db = sqlite3.connect(self.path, timeout=30.0)
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout = 30000")
         return db
+
+    def add_events(
+        self,
+        raw_events: Iterable[Mapping[str, Any]],
+        *,
+        batch_size: int = 10000,
+    ) -> int:
+        """Insert many events with one connection and bounded transactions.
+
+        Replayed CSV rows remain safe because event_id is a primary key and
+        INSERT OR IGNORE preserves the existing idempotent ingestion contract.
+        Returns the number of newly inserted rows.
+        """
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+
+        insert_sql = """INSERT OR IGNORE INTO events
+            (event_id,timestamp,source_component,event_type,src_ip,dst_ip,label,payload_json)
+            VALUES (?,?,?,?,?,?,?,?)"""
+        connection = self._connect()
+        inserted = 0
+        batch: list[tuple[Any, ...]] = []
+
+        def flush() -> None:
+            nonlocal inserted
+            if not batch:
+                return
+            before = connection.total_changes
+            connection.executemany(insert_sql, batch)
+            connection.commit()
+            inserted += connection.total_changes - before
+            batch.clear()
+
+        try:
+            for raw in raw_events:
+                event = normalize_event(raw)
+                batch.append((
+                    event["event_id"],
+                    event["timestamp"],
+                    event["source_component"],
+                    event["event_type"],
+                    event["src_ip"],
+                    event["dst_ip"],
+                    int(event["label"] if event["label"] is not None else -1),
+                    json.dumps(event, ensure_ascii=False, sort_keys=True),
+                ))
+                if len(batch) >= batch_size:
+                    flush()
+            flush()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+        return inserted
 
     def add_event(self, raw: Mapping[str, Any]) -> dict[str, Any]:
         event = normalize_event(raw)

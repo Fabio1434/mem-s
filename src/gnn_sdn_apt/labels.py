@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from .schema import LABEL_COLUMNS
@@ -47,6 +48,54 @@ def label_flow(
             continue
         return int(row.label), str(row.scenario)
     return -1, "unlabelled"
+
+
+def label_flows(
+    timestamps,
+    src_ips,
+    dst_ips,
+    annotations: pd.DataFrame,
+) -> list[tuple[int, str]]:
+    """Vectorized annotation lookup for many flow observations.
+
+    Matching preserves the label_flow rule: among annotations whose time
+    interval and optional source/destination filters match, use the one with
+    the latest timestamp_start. Unknown observations remain (-1, "unlabelled").
+    """
+    times = np.asarray(timestamps, dtype=float)
+    sources = np.asarray(src_ips, dtype=str)
+    destinations = np.asarray(dst_ips, dtype=str)
+    if not (len(times) == len(sources) == len(destinations)):
+        raise ValueError("timestamps, src_ips and dst_ips must have equal lengths")
+
+    labels = np.full(len(times), -1, dtype=np.int64)
+    scenarios = np.full(len(times), "unlabelled", dtype=object)
+    assigned = np.zeros(len(times), dtype=bool)
+    if annotations.empty or len(times) == 0:
+        return list(zip(labels.tolist(), scenarios.tolist()))
+
+    ordered = annotations.sort_values(
+        "timestamp_start", ascending=False, kind="mergesort"
+    )
+    for row in ordered.itertuples(index=False):
+        start = float(row.timestamp_start)
+        end = float(row.timestamp_end)
+        mask = (~assigned) & (times >= start) & (times <= end)
+
+        expected_src = str(row.src_ip).strip()
+        expected_dst = str(row.dst_ip).strip()
+        if expected_src and expected_src.lower() != "nan":
+            mask &= sources == expected_src
+        if expected_dst and expected_dst.lower() != "nan":
+            mask &= destinations == expected_dst
+
+        if not mask.any():
+            continue
+        labels[mask] = int(row.label)
+        scenarios[mask] = str(row.scenario)
+        assigned[mask] = True
+
+    return list(zip(labels.tolist(), scenarios.tolist()))
 
 
 def append_annotation(

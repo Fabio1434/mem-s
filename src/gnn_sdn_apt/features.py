@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .labels import label_flow, load_annotations
+from .labels import label_flows, load_annotations
 from .schema import FLOW_FEATURE_COLUMNS, RAW_COLUMNS
 
 FLOW_KEY = [
@@ -30,7 +30,7 @@ def load_raw_flows(path: str | Path) -> pd.DataFrame:
             frame[column] = np.nan
     frame["timestamp"] = pd.to_numeric(frame["timestamp"], errors="coerce")
     frame = frame.dropna(subset=["timestamp"]).copy()
-    return frame.sort_values("timestamp").reset_index(drop=True)
+    return frame.reset_index(drop=True)
 
 
 def engineer_flow_features(
@@ -147,26 +147,37 @@ def engineer_flow_features(
         if annotations_path is not None
         else pd.DataFrame()
     )
-    labels = [
-        label_flow(float(row.timestamp), str(row.ip_src), str(row.ip_dst), annotations)
-        for row in frame.itertuples(index=False)
-    ] if not annotations.empty else [(-1, "unlabeled")] * len(frame)
+    if not annotations.empty:
+        labels = label_flows(
+            frame["timestamp"].to_numpy(dtype=float),
+            frame["ip_src"].fillna("").astype(str).to_numpy(),
+            frame["ip_dst"].fillna("").astype(str).to_numpy(),
+            annotations,
+        )
+        annotation_labels = np.asarray([item[0] for item in labels], dtype=np.int64)
+        annotation_scenarios = np.asarray([item[1] for item in labels], dtype=object)
+    else:
+        annotation_labels = np.full(len(frame), -1, dtype=np.int64)
+        annotation_scenarios = np.full(len(frame), "unlabelled", dtype=object)
 
-    merged_labels = []
-    merged_scenarios = []
-    for index, (annotation_label, annotation_scenario) in enumerate(labels):
-        original_label = frame["_existing_label"].iloc[index]
-        if annotation_label in (0, 1):
-            merged_labels.append(int(annotation_label))
-            merged_scenarios.append(annotation_scenario)
-        elif pd.notna(original_label) and int(original_label) in (0, 1):
-            merged_labels.append(int(original_label))
-            merged_scenarios.append(str(frame["_existing_scenario"].iloc[index]))
-        else:
-            merged_labels.append(-1)
-            merged_scenarios.append("unlabelled")
-    frame["label"] = merged_labels
-    frame["scenario"] = merged_scenarios
+    original_labels = pd.to_numeric(
+        frame["_existing_label"], errors="coerce"
+    ).to_numpy(dtype=float)
+    original_scenarios = (
+        frame["_existing_scenario"].fillna("unlabelled").astype(str).to_numpy()
+    )
+    annotation_mask = np.isin(annotation_labels, (0, 1))
+    original_mask = np.isin(original_labels, (0.0, 1.0)) & ~annotation_mask
+
+    final_labels = np.full(len(frame), -1, dtype=np.int64)
+    final_scenarios = np.full(len(frame), "unlabelled", dtype=object)
+    final_labels[annotation_mask] = annotation_labels[annotation_mask]
+    final_scenarios[annotation_mask] = annotation_scenarios[annotation_mask]
+    final_labels[original_mask] = original_labels[original_mask].astype(np.int64)
+    final_scenarios[original_mask] = original_scenarios[original_mask]
+
+    frame["label"] = final_labels
+    frame["scenario"] = final_scenarios
     frame = frame.drop(columns=["_existing_label", "_existing_scenario", "_record_mode"])
 
     frame = frame.replace([np.inf, -np.inf], np.nan)

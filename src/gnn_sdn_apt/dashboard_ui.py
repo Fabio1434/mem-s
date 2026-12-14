@@ -434,7 +434,7 @@ APP_JS = r"""
           card('Derniers incidents', incidentTable(o.recent_incidents, {emptyText: 'Aucun incident dans cette fenêtre.'})),
           card('Flux réseau récent', h('div', {class: 'event-feed'},
             eventsTable(recentEvents, 'Aucun événement dans cette fenêtre.'),
-            h('a', {href: '#/events', text: 'Ouvrir tous les événements →'}))));
+            h('a', {href: '#/events', text: 'Ouvrir tous les événements →'})))));
     });
   }
 
