@@ -116,3 +116,23 @@ def test_baseline_inference_returns_only_source_nodes(tmp_path):
     scores = score_baseline_nodes(snapshot, model_file)
     assert len(scores) == 1
     assert scores[0]["source_ip"] == "10.0.0.1"
+
+
+
+def test_baseline_refuses_random_node_fallback_when_temporal_split_is_too_small(tmp_path):
+    import pytest
+
+    graphs = []
+    for index in range(3):
+        graphs.append({
+            "timestamp": float(100 + index * 10),
+            "nodes": [
+                {"id": "h1", "features": [float(index + 1)] * len(NODE_FEATURE_NAMES), "label": 0},
+                {"id": "h2", "features": [float(index + 20)] * len(NODE_FEATURE_NAMES), "label": 1},
+            ],
+            "edges": [],
+        })
+    graph_file = tmp_path / "graphs.jsonl"
+    write_graphs(graphs, graph_file)
+    with pytest.raises(ValueError, match="At least 4 distinct graph timestamps"):
+        train_baseline(graph_file, tmp_path / "rf.joblib", tmp_path / "metrics.json")
