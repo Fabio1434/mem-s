@@ -165,8 +165,11 @@ def train_gnn(
         torch.cuda.manual_seed_all(seed)
 
     graphs = sorted(read_graphs(graphs_path), key=lambda graph: float(graph.get("timestamp", 0)))
-    datasets = [_to_data(graph) for graph in graphs]
-    datasets = [data for data in datasets if data.num_nodes > 0 and bool((data.y >= 0).any())]
+    usable_graphs = [
+        graph for graph in graphs
+        if graph.get("nodes") and any(int(node.get("label", -1)) in (0, 1) for node in graph["nodes"])
+    ]
+    datasets = [_to_data(graph) for graph in usable_graphs]
     if len(datasets) < 3:
         raise ValueError(
             f"Need at least 3 labeled graph snapshots for a temporal GNN split; found {len(datasets)}."
@@ -329,8 +332,9 @@ def train_gnn(
         "train_graph_snapshots": len(train_graphs),
         "validation_graph_snapshots": len(validation_graphs),
         "test_graph_snapshots": len(test_graphs),
-        "train_timestamps": [float(g.get("timestamp", 0)) for g in graphs[:len(train_graphs)]],
-        "test_timestamps": [float(g.get("timestamp", 0)) for g in graphs[-len(test_graphs):]],
+        "train_timestamps": [float(g.get("timestamp", 0)) for g in usable_graphs[:len(train_graphs)]],
+        "validation_timestamps": [float(g.get("timestamp", 0)) for g in usable_graphs[len(train_graphs):len(train_graphs) + len(validation_graphs)]],
+        "test_timestamps": [float(g.get("timestamp", 0)) for g in usable_graphs[-len(test_graphs):]],
         "epochs_requested": epochs,
         "epochs_completed": epochs_completed,
         "best_epoch": best_epoch if use_validation else epochs_completed,
