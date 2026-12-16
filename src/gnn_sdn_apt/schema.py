@@ -11,6 +11,10 @@ FLOW_FEATURE_COLUMNS = [
     "duration_sec", "ip_proto_num", "src_port_num", "dst_port_num", "in_port_num",
 ]
 
+EDGE_FEATURE_NAMES = [
+    "packets_delta", "bytes_delta", "packet_rate", "byte_rate", "duration_sec",
+]
+
 NODE_FEATURE_NAMES = [
     "out_flows", "in_flows", "unique_destinations", "unique_sources",
     "unique_destination_ports", "packets_out", "packets_in", "bytes_out", "bytes_in",
