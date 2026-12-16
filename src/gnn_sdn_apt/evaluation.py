@@ -18,6 +18,9 @@ REPORT_FIELDS = [
     "false_positive_rate",
     "false_negative_rate",
     "test_observations",
+    "test_timestamps",
+    "same_test_partition",
+    "comparison_note",
 ]
 
 
@@ -45,6 +48,18 @@ def compare_model_reports(
     if not rows:
         raise FileNotFoundError(
             f"No model metrics reports found in {directory}. Train at least the baseline first."
+        )
+    if len(rows) > 1:
+        signatures = [tuple(row.get("test_timestamps") or []) for row in rows]
+        same_partition = bool(signatures[0]) and all(sig == signatures[0] for sig in signatures)
+    else:
+        same_partition = False
+    for row in rows:
+        row["same_test_partition"] = same_partition
+        row["comparison_note"] = (
+            "All reports use the same chronological test timestamps."
+            if same_partition else
+            "NOT DIRECTLY COMPARABLE: test timestamps are missing or differ. Retrain all models on the same frozen split."
         )
     if output_path is not None:
         target = Path(output_path)

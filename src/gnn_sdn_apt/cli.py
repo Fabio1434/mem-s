@@ -38,7 +38,14 @@ def main() -> None:
 
     gnn = commands.add_parser("train-gnn", help="train a temporal GCN or GAT")
     gnn.add_argument("--model", choices=["gcn", "gat"], default="gcn")
-    gnn.add_argument("--epochs", type=int, default=100)
+    gnn.add_argument("--epochs", type=int, default=150)
+    gnn.add_argument("--learning-rate", type=float, default=0.001)
+    gnn.add_argument("--hidden-dim", type=int, default=64)
+    gnn.add_argument("--dropout", type=float, default=0.30)
+    gnn.add_argument("--heads", type=int, default=4, help="GAT attention heads")
+    gnn.add_argument("--weight-decay", type=float, default=0.0005)
+    gnn.add_argument("--patience", type=int, default=20, help="early-stopping patience on validation loss")
+    gnn.add_argument("--seed", type=int, default=42)
     gnn.add_argument("--threshold", type=float, default=None)
     gnn.add_argument("--calibrate-threshold", action="store_true", help="select threshold on a separate temporal validation split when available")
     gnn.add_argument("--model-out", default=None)
@@ -102,6 +109,9 @@ def main() -> None:
             train_gnn(
                 paths["graphs"], model_path, report_path,
                 model_name=args.model, epochs=args.epochs,
+                learning_rate=args.learning_rate, hidden_dim=args.hidden_dim,
+                dropout=args.dropout, attention_heads=args.heads,
+                weight_decay=args.weight_decay, patience=args.patience, seed=args.seed,
                 threshold=args.threshold if args.threshold is not None else float(config["detection"]["threshold"]),
                 calibrate_threshold=args.calibrate_threshold,
             )
