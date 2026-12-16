@@ -7,9 +7,9 @@ from typing import Any
 import networkx as nx
 import pandas as pd
 
-from ..schema import FLOW_FEATURE_COLUMNS, NODE_FEATURE_NAMES
+from ..schema import EDGE_FEATURE_NAMES, FLOW_FEATURE_COLUMNS, NODE_FEATURE_NAMES
 
-EDGE_FEATURES = ["packets_delta", "bytes_delta", "packet_rate", "byte_rate", "duration_sec"]
+EDGE_FEATURES = EDGE_FEATURE_NAMES
 
 
 def _safe_number(value: Any, default: float = 0.0) -> float:
