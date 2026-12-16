@@ -16,7 +16,6 @@ from sklearn.metrics import (
     precision_score,
     recall_score,
 )
-from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 
 from ..graph.io import read_graphs
@@ -70,23 +69,38 @@ def _temporal_split(
     times: np.ndarray,
     test_size: float = 0.3,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, str]:
+    """Strict chronological split; never fall back to mixing adjacent windows randomly."""
     unique_times = np.unique(times)
-    if len(unique_times) >= 4:
-        cutoff_index = min(max(1, int(len(unique_times) * (1 - test_size))), len(unique_times) - 1)
-        cutoff = unique_times[cutoff_index]
-        train_mask = times < cutoff
-        test_mask = times >= cutoff
-        if (
-            train_mask.sum() > 0
-            and test_mask.sum() > 0
-            and len(np.unique(y[train_mask])) == 2
-            and len(np.unique(y[test_mask])) == 2
-        ):
-            return x[train_mask], x[test_mask], y[train_mask], y[test_mask], "temporal"
-    x_train, x_test, y_train, y_test = train_test_split(
-        x, y, test_size=test_size, random_state=42, stratify=y
+    if len(unique_times) < 4:
+        raise ValueError(
+            "At least 4 distinct graph timestamps are required for a fair temporal "
+            "baseline comparison. Collect more labeled windows; random node splitting "
+            "could place correlated nodes from one snapshot in both train and test."
+        )
+    cutoff_index = min(
+        max(1, int(len(unique_times) * (1 - test_size))),
+        len(unique_times) - 1,
     )
-    return x_train, x_test, y_train, y_test, "stratified-node-fallback"
+    cutoff = unique_times[cutoff_index]
+    train_mask = times < cutoff
+    test_mask = times >= cutoff
+    if (
+        train_mask.sum() == 0
+        or test_mask.sum() == 0
+        or len(np.unique(y[train_mask])) != 2
+        or len(np.unique(y[test_mask])) != 2
+    ):
+        raise ValueError(
+            "A valid chronological baseline split must contain both classes in train "
+            "and test. Add normal and suspicious scenarios across more time windows."
+        )
+    return (
+        x[train_mask],
+        x[test_mask],
+        y[train_mask],
+        y[test_mask],
+        "temporal-train-test-70-30-validation-unavailable",
+    )
 
 
 def _choose_threshold(
@@ -203,7 +217,7 @@ def train_baseline(
             "If threshold_selection is configured, the supplied threshold was used. "
             "If threshold_selection is validation-f1, threshold tuning used a separate "
             "middle chronological partition and the final metrics use later snapshots. "
-            "A stratified node fallback can mix nodes from the same snapshot across partitions."
+            "The evaluation uses chronological snapshots only; random node fallback is disabled."
         ),
     }
     artifact = Path(model_path)
