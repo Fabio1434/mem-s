@@ -129,6 +129,8 @@ def test_baseline_refuses_random_node_fallback_when_temporal_split_is_too_small(
             "nodes": [
                 {"id": "h1", "features": [float(index + 1)] * len(NODE_FEATURE_NAMES), "label": 0},
                 {"id": "h2", "features": [float(index + 20)] * len(NODE_FEATURE_NAMES), "label": 1},
+                {"id": "h3", "features": [float(index + 2)] * len(NODE_FEATURE_NAMES), "label": 0},
+                {"id": "h4", "features": [float(index + 30)] * len(NODE_FEATURE_NAMES), "label": 1},
             ],
             "edges": [],
         })
