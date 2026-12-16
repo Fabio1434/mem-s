@@ -153,11 +153,22 @@ def train_baseline(
 
     three_way = _temporal_three_way_split(x, y, times) if calibrate_threshold else None
     validation_metrics: dict[str, float] = {}
+    unique_times = np.unique(times)
     if three_way is not None:
         x_train, y_train, x_validation, y_validation, x_test, y_test = three_way
         split_method = "temporal-train-validation-test"
+        train_cut = max(2, int(len(unique_times) * 0.6))
+        validation_cut = max(train_cut + 1, int(len(unique_times) * 0.8))
+        validation_cut = min(validation_cut, len(unique_times) - 1)
+        train_timestamps = unique_times[:train_cut].tolist()
+        validation_timestamps = unique_times[train_cut:validation_cut].tolist()
+        test_timestamps = unique_times[validation_cut:].tolist()
     else:
         x_train, x_test, y_train, y_test, split_method = _temporal_split(x, y, times)
+        cutoff_index = min(max(1, int(len(unique_times) * 0.7)), len(unique_times) - 1)
+        train_timestamps = unique_times[:cutoff_index].tolist()
+        validation_timestamps = []
+        test_timestamps = unique_times[cutoff_index:].tolist()
         x_validation = y_validation = None
 
     if len(np.unique(y_train)) != 2:
@@ -201,6 +212,9 @@ def train_baseline(
         "train_observations": int(len(y_train)),
         "validation_observations": int(len(y_validation)) if y_validation is not None else 0,
         "test_observations": int(len(y_test)),
+        "train_timestamps": train_timestamps,
+        "validation_timestamps": validation_timestamps,
+        "test_timestamps": test_timestamps,
         "test_class_counts": {
             "normal": int((y_test == 0).sum()),
             "suspicious": int((y_test == 1).sum()),
