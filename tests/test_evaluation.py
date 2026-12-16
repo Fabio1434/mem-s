@@ -85,3 +85,29 @@ def test_comparison_markdown_table(tmp_path):
     compare_model_reports(tmp_path, markdown_path=out)
     text = out.read_text()
     assert text.startswith("| model |") and "0.500" in text and "n/a" in text
+
+
+
+def test_comparison_warns_when_model_reports_use_different_test_timestamps(tmp_path):
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    for name, timestamps in [
+        ("baseline_metrics.json", [10.0, 20.0]),
+        ("gat_metrics.json", [30.0, 40.0]),
+    ]:
+        (reports / name).write_text(json.dumps({
+            "model": name,
+            "split_method": "temporal-train-validation-test",
+            "threshold": 0.5,
+            "accuracy": 0.8,
+            "precision": 0.8,
+            "recall": 0.8,
+            "f1": 0.8,
+            "false_positive_rate": 0.1,
+            "false_negative_rate": 0.2,
+            "test_observations": 20,
+            "test_timestamps": timestamps,
+        }), encoding="utf-8")
+    rows = compare_model_reports(reports)
+    assert all(row["same_test_partition"] is False for row in rows)
+    assert all("NOT DIRECTLY COMPARABLE" in row["comparison_note"] for row in rows)
