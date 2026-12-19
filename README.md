@@ -160,6 +160,10 @@ Après avoir entraîné le modèle :
 
 Les alertes et décisions sont écrites dans data/processed/. En cas de blocage expérimental, les latences décision-action sont résumées par gnn-sdn-apt summarize-mitigation. La mitigation SDN est désactivée par défaut et requiert une activation explicite dans le YAML ainsi que GNN_SDN_MITIGATION=1 dans l'environnement du contrôleur. Les blocs n'acceptent que des sources du sous-réseau de laboratoire et expirent après 60 secondes. Ne pas l'activer sur un réseau de production.
 
+## Benchmark RF vs GCN/GAT
+
+`python scripts/run_benchmark.py` compare RF, RF + agrégats de graphe, GCN et GAT (originaux et améliorés) sur des scénarios synthétiques, avec ablations et plusieurs seeds. Voir docs/11_benchmark.md : ces résultats ne valent pas preuve sur de vraies APT.
+
 ## Documentation
 
 - docs/01_conception.md — problématique et objectifs
@@ -171,6 +175,7 @@ Les alertes et décisions sont écrites dans data/processed/. En cas de blocage 
 - docs/08_execution.md — procédure d'exécution complète
 - docs/09_evaluation_protocol.md — protocole expérimental
 - docs/10_data_dictionary.md — dictionnaire des données
+- docs/11_benchmark.md — benchmark RF vs GCN/GAT
 - docs/11_siem_lightweight_design.md — conception du SIEM léger
 - docs/12_siem_module.md — ingestion et corrélation SIEM
 - docs/13_apt_rules_attack_mapping.md — règles APT, mapping ATT&CK, limites

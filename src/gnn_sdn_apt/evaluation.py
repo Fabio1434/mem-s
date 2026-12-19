@@ -15,6 +15,8 @@ REPORT_FIELDS = [
     "precision",
     "recall",
     "f1",
+    "pr_auc",
+    "roc_auc",
     "false_positive_rate",
     "false_negative_rate",
     "test_observations",
@@ -32,6 +34,8 @@ def compare_model_reports(
         directory / "baseline_metrics.json",
         directory / "gcn_metrics.json",
         directory / "gat_metrics.json",
+        directory / "gcn_basic_metrics.json",
+        directory / "gat_basic_metrics.json",
     ]
     rows: list[dict[str, Any]] = []
     for path in candidates:

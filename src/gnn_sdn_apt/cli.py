@@ -37,7 +37,9 @@ def main() -> None:
     baseline.add_argument("--report-out", default=None)
 
     gnn = commands.add_parser("train-gnn", help="train a temporal GCN or GAT")
-    gnn.add_argument("--model", choices=["gcn", "gat"], default="gcn")
+    gnn.add_argument("--model", choices=["gcn", "gat", "gcn_basic", "gat_basic"], default="gcn")
+    gnn.add_argument("--context-k", type=int, default=1, help="merge the previous K windows into each graph (0 = off)")
+    gnn.add_argument("--seed", type=int, default=0)
     gnn.add_argument("--epochs", type=int, default=100)
     gnn.add_argument("--threshold", type=float, default=None)
     gnn.add_argument("--calibrate-threshold", action="store_true", help="select threshold on a separate temporal validation split when available")
@@ -104,6 +106,7 @@ def main() -> None:
                 model_name=args.model, epochs=args.epochs,
                 threshold=args.threshold if args.threshold is not None else float(config["detection"]["threshold"]),
                 calibrate_threshold=args.calibrate_threshold,
+                context_k=args.context_k, seed=args.seed,
             )
         )
     elif args.command == "compare":

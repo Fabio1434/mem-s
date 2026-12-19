@@ -93,8 +93,8 @@ def run_once(
 
     if model_name == "baseline":
         scores = score_baseline_nodes(graphs[-1], artifact)
-    elif model_name in ("gcn", "gat"):
-        scores = score_gnn_nodes(graphs[-1], artifact)
+    elif model_name in ("gcn", "gat", "gcn_basic", "gat_basic"):
+        scores = score_gnn_nodes(graphs[-1], artifact, history=graphs[:-1][-8:])
     else:
         raise ValueError("model must be baseline, gcn, or gat")
 
@@ -156,7 +156,7 @@ def run_once(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default="config/config.yaml")
-    parser.add_argument("--model", choices=["baseline", "gcn", "gat"], default=None)
+    parser.add_argument("--model", choices=["baseline", "gcn", "gat", "gcn_basic", "gat_basic"], default=None)
     parser.add_argument("--model-path", default=None)
     parser.add_argument("--interval", type=float, default=5.0)
     parser.add_argument("--once", action="store_true", help="run one inference cycle and exit")

@@ -44,11 +44,18 @@ def score_baseline_nodes(
 def score_gnn_nodes(
     graph: dict[str, Any],
     model_path: str | Path,
+    history: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Score source hosts while retaining all nodes for GNN message passing."""
+    """Score source hosts while retaining all nodes for GNN message passing.
+
+    ``history`` holds the earlier snapshots (oldest first). It is only used when
+    the checkpoint was trained with temporal context (``context_k`` > 0).
+    """
     import torch
 
+    from .graph.context import add_temporal_context
     from .models.gnn import create_model
+    from .models.pyg_data import Scalers, raw_graph, to_data
 
     checkpoint = torch.load(model_path, map_location="cpu", weights_only=False)
     model_name = str(checkpoint["model_name"])
@@ -62,55 +69,51 @@ def score_gnn_nodes(
     nodes = graph.get("nodes", [])
     if not nodes:
         return []
-    source_positions = [
-        i for i, node in enumerate(nodes)
+    source_ids = [
+        node["id"] for node in nodes
         if node.get("features") and float(node["features"][0]) > 0
     ]
-    if not source_positions:
+    if not source_ids:
         return []
 
-    # Keep destination-only nodes in the graph so their features can propagate
-    # through GCN/GAT layers even though they do not receive a direct decision.
-    index = {node["id"]: i for i, node in enumerate(nodes)}
-    x = torch.tensor([node["features"] for node in nodes], dtype=torch.float32)
-    means = checkpoint.get("scaler_mean")
-    scales = checkpoint.get("scaler_scale")
-    if means is not None and scales is not None:
-        mean_tensor = torch.tensor(means, dtype=torch.float32)
-        scale_tensor = torch.tensor(scales, dtype=torch.float32).clamp_min(1e-12)
-        x = (x - mean_tensor) / scale_tensor
-    # Match training: retain the directed graph features but pass messages both ways.
-    edge_pairs_set: set[tuple[int, int]] = set()
-    for edge in graph.get("edges", []):
-        source, target = edge.get("source"), edge.get("target")
-        if source in index and target in index:
-            src_index, dst_index = index[source], index[target]
-            edge_pairs_set.add((src_index, dst_index))
-            edge_pairs_set.add((dst_index, src_index))
-    edge_pairs = sorted(edge_pairs_set)
-    edge_index = (
-        torch.tensor(edge_pairs, dtype=torch.long).t().contiguous()
-        if edge_pairs else torch.empty((2, 0), dtype=torch.long)
-    )
+    legacy = "arch_version" not in checkpoint  # checkpoints written before the v2 models
+    if legacy:
+        model_name = f"{model_name}_basic"
+        context_k, mode = 0, None
+        scalers = Scalers(checkpoint["scaler_mean"], checkpoint["scaler_scale"])
+        input_dim, edge_dim, kwargs = feature_dim, 0, {}
+    else:
+        context_k = int(checkpoint.get("context_k", 0))
+        mode = checkpoint.get("preprocess")
+        scalers = Scalers.from_dict(checkpoint["scalers"])
+        input_dim = int(checkpoint["input_dim"])
+        edge_dim = int(checkpoint.get("edge_dim", 0))
+        kwargs = dict(checkpoint.get("model_kwargs", {}))
 
-    model = create_model(
-        model_name,
-        input_dim=feature_dim,
-        hidden_dim=int(checkpoint.get("hidden_dim", 32)),
-    )
+    # Keep destination-only nodes in the graph so their features can propagate
+    # through the message-passing layers even though they get no direct decision.
+    sequence = list(history or []) + [graph]
+    contextual = add_temporal_context(sequence, len(sequence) - 1, context_k)
+    data = to_data(raw_graph(contextual, mode), scalers)
+    positions = {node["id"]: i for i, node in enumerate(contextual["nodes"])}
+
+    model = create_model(model_name, input_dim=input_dim,
+                         hidden_dim=int(checkpoint.get("hidden_dim", 32)),
+                         edge_dim=edge_dim, **kwargs)
     model.load_state_dict(checkpoint["state_dict"])
     model.eval()
     with torch.no_grad():
-        probabilities = torch.softmax(model(x, edge_index), dim=1)[:, 1].tolist()
+        probabilities = torch.softmax(
+            model(data.x, data.edge_index, data.edge_attr), dim=1
+        )[:, 1].tolist()
     return [
         {
-            "source_ip": str(nodes[position]["id"]),
-            "score": float(probabilities[position]),
+            "source_ip": str(node_id),
+            "score": float(probabilities[positions[node_id]]),
             "timestamp": float(graph.get("timestamp", 0)),
         }
-        for position in source_positions
+        for node_id in source_ids
     ]
-
 
 
 def load_saved_threshold(
